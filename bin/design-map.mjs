@@ -5,6 +5,8 @@ import { initDesignMap } from '../src/init.mjs';
 import { checkDesignMap } from '../src/check.mjs';
 import { listSummary, renderBrief } from '../src/brief.mjs';
 import { buildSite } from '../src/build.mjs';
+import { addProject, listProjects, removeProject } from '../src/projects.mjs';
+import { startServer } from '../src/server.mjs';
 
 const PKG_PATH = fileURLToPath(new URL('../package.json', import.meta.url));
 const PKG = JSON.parse(readFileSync(PKG_PATH, 'utf8'));
@@ -15,17 +17,25 @@ Usage:
   design-map <command> [options]
 
 Commands:
-  init   [--dir <path>] [--name <name>] [--repo <owner/repo>] [--workspace cargo|npm|none] [--force]
-         Scaffold .design-map/ (map.json, decisions.json, POLICY.md) and GitHub Actions workflow.
+  init     [--dir <path>] [--name <name>] [--repo <owner/repo>] [--workspace cargo|npm|none] [--force]
+           Scaffold .design-map/ (map.json, decisions.json, POLICY.md) and GitHub Actions workflow.
 
-  check  [--dir <path>] [--check-doc] [--doc <path>]
-         Validate schema, length caps, grounding, verified proof gate, and repo drift.
+  check    [--dir <path>] [--check-doc] [--doc <path>]
+           Validate schema, length caps, grounding, verified proof gate, and repo drift.
 
-  brief  [id] [--dir <path>] [--list] [--agent | --issue]
-         Print item summary (--list) or anti-shallow Markdown brief for an agent or GitHub issue.
+  brief    [id] [--dir <path>] [--list] [--agent | --issue]
+           Print item summary (--list) or anti-shallow Markdown brief for an agent or GitHub issue.
 
-  build  [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
-         Build static 2-tab web viewer (index.html + bundle.json) and optional docs/DESIGN-MAP.md.
+  build    [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
+           Build static 2-tab web viewer (index.html + bundle.json) and optional docs/DESIGN-MAP.md.
+
+  project  add <repo-dir> [--data <dir>] [--id <id>] [--name <name>]
+           list [--data <dir>]
+           remove <id> [--data <dir>]
+           Manage projects registered in the multi-project hub (<data>/projects.json).
+
+  serve    [--data <dir>] [--host 127.0.0.1] [--port 8796]
+           Run the zero-dependency multi-project web hub and JSON API server.
 
 Global Options:
   -h, --help      Show this help message
@@ -35,7 +45,18 @@ Global Options:
 function parseArgs(argv) {
   const positional = [];
   const flags = {};
-  const VALUE_FLAGS = new Set(['dir', 'name', 'repo', 'workspace', 'out', 'doc']);
+  const VALUE_FLAGS = new Set([
+    'dir',
+    'name',
+    'repo',
+    'workspace',
+    'out',
+    'doc',
+    'data',
+    'id',
+    'host',
+    'port',
+  ]);
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -68,7 +89,7 @@ function parseArgs(argv) {
   return { positional, flags };
 }
 
-function main() {
+async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2));
   const cmd = positional[0];
 
@@ -137,14 +158,81 @@ function main() {
       if (result.docWritten) console.log(`Generated doc -> ${result.docPath}`);
       return;
     }
+    case 'project': {
+      const sub = positional[1];
+      switch (sub) {
+        case 'add': {
+          const repoDir = positional[2];
+          if (!repoDir) {
+            throw new Error('Usage: design-map project add <repo-dir> [--data <dir>] [--id <id>] [--name <name>]');
+          }
+          const result = addProject({
+            dataDir: flags.data,
+            dir: repoDir,
+            id: flags.id,
+            name: flags.name,
+          });
+          console.log(
+            `${result.updated ? 'Updated' : 'Added'} project "${result.project.id}" (${result.project.name}) -> ${result.project.dir}`,
+          );
+          console.log(`  dialogues: ${result.project.dialogue_dir}`);
+          return;
+        }
+        case 'list': {
+          const projects = listProjects(flags.data);
+          if (!projects.length) {
+            console.log('No projects registered. Add one with `design-map project add <repo-dir>`.');
+            return;
+          }
+          for (const p of projects) {
+            console.log([p.id, p.name, p.repo || '-', p.dir].join('\t'));
+          }
+          return;
+        }
+        case 'remove': {
+          const id = positional[2];
+          if (!id) {
+            throw new Error('Usage: design-map project remove <id> [--data <dir>]');
+          }
+          const result = removeProject({ dataDir: flags.data, id });
+          console.log(
+            `Removed project "${result.removed.id}" (${result.removed.name}). Private dialogues preserved at ${result.removed.dialogue_dir}`,
+          );
+          return;
+        }
+        default:
+          throw new Error('Usage: design-map project <add|list|remove> ...');
+      }
+    }
+    case 'serve': {
+      const host = flags.host ?? process.env.HOST ?? '127.0.0.1';
+      const rawPort = flags.port ?? process.env.PORT ?? '8796';
+      const port = Number(rawPort);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new Error(`Invalid port "${rawPort}": expected integer 0..65535`);
+      }
+      const running = await startServer({ dataDir: flags.data, host, port });
+      console.log(`design-map hub listening on ${running.url} (data: ${running.dataDir})`);
+
+      let closing = false;
+      const shutdown = () => {
+        if (closing) return;
+        closing = true;
+        running.close().then(
+          () => process.exit(0),
+          () => process.exit(1),
+        );
+      };
+      process.once('SIGINT', shutdown);
+      process.once('SIGTERM', shutdown);
+      return;
+    }
     default:
       throw new Error(`Unknown command "${cmd}". Run \`design-map --help\` for usage.`);
   }
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(err.message);
   process.exit(1);
-}
+});

@@ -33,6 +33,14 @@ svg{display:block;flex:none}
 }
 
 .brand{padding:0 12px;font-size:var(--t-title);font-weight:700;line-height:24px}
+.projects{margin:0 4px}
+.proj-list{display:flex;flex-wrap:wrap;gap:6px}
+.proj{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:32px;padding:4px 10px;border:1px solid var(--edge);border-radius:9px;background:var(--raised);color:var(--label-2);font-size:var(--t-sub);font-weight:600;line-height:1.25;cursor:pointer}
+.proj:hover{background:var(--hover);color:var(--label)}
+.proj.on{background:var(--soft);border-color:var(--ring);color:var(--flat-ink)}
+.proj .proj-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.proj-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+.proj-badge.shallow{background:var(--danger-bg);color:var(--error-text)}
 .seg{display:flex;gap:2px;margin:0 4px;padding:3px;border-radius:11px;background:var(--tab-track)}
 .seg a{flex:1;display:grid;place-items:center;height:36px;border-radius:8px;font-size:var(--t-label);font-weight:500;color:var(--label-2)}
 .seg a:hover{color:var(--label)}
@@ -152,6 +160,7 @@ button.icon{display:none;padding:0;border:0;background:none;cursor:pointer}
 <body><div id="app">
 <aside class="side">
   <a class="brand" id="brand" href="#">설계 지도</a>
+  <nav class="projects" id="projects" aria-label="프로젝트" hidden></nav>
   <nav class="seg" aria-label="보기"><a data-tab="map" href="#">설계 지도</a><a data-tab="feed" href="#feed">결정 피드</a></nav>
   <nav class="nav" id="nav" aria-label="목차"></nav>
 </aside>
@@ -215,6 +224,11 @@ closer.addEventListener('click', () => { menu(false); opener.focus(); });
 
 let bundle = null;
 let lastPayload = '';
+let hubMode = null;
+let hubProjects = [];
+let lastProjectsRaw = '';
+let currentProjectId = '';
+let loadSeq = 0;
 
 function linkedDecisions(item) {
   if (Array.isArray(item.linked_decisions)) return item.linked_decisions;
@@ -511,6 +525,79 @@ function draw() {
   for (const a of tabs) a.dataset.tab === r.tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
 }
 
+function queryProjectId() {
+  return new URLSearchParams(location.search).get('project') || '';
+}
+
+function resolveProjectId(projects) {
+  if (!projects.length) return '';
+  const requested = queryProjectId();
+  if (requested && projects.some(p => p.id === requested)) return requested;
+  if (currentProjectId && projects.some(p => p.id === currentProjectId)) return currentProjectId;
+  const healthy = projects.find(p => !p.error);
+  return (healthy ?? projects[0]).id;
+}
+
+function renderProjects() {
+  const box = $('projects');
+  if (!hubMode || !hubProjects.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren(
+    h('div', { class: 'proj-list' }, hubProjects.map(p => {
+      const active = p.id === currentProjectId;
+      const shallowCount = p.counts?.shallow ?? 0;
+      const badge = p.error
+        ? h('span', { class: 'proj-badge shallow', title: p.error }, '!')
+        : shallowCount > 0
+          ? h('span', { class: 'proj-badge shallow', title: `겉핥기 ${shallowCount}건` }, String(shallowCount))
+          : p.counts?.total !== undefined
+            ? num(p.counts.total)
+            : null;
+      return h('a', {
+        class: 'proj' + (active ? ' on' : ''),
+        href: '?project=' + encodeURIComponent(p.id),
+        'data-project': p.id,
+        'aria-current': active && 'true',
+      }, h('span', { class: 'proj-name' }, p.name || p.id), badge);
+    })),
+  );
+}
+
+async function loadHubProjects() {
+  try {
+    const res = await fetch('./api/projects', { cache: 'no-cache' });
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return null;
+    const raw = await res.text();
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.projects)) return null;
+    return { raw, projects: parsed.projects };
+  } catch {
+    return null;
+  }
+}
+
+async function switchProject(projectId, pushHistory = true) {
+  if (!hubMode || !projectId) return;
+  currentProjectId = projectId;
+  if (pushHistory) {
+    const nextUrl = location.pathname + '?project=' + encodeURIComponent(projectId);
+    if (location.pathname + location.search + location.hash !== nextUrl) {
+      history.pushState(1, '', nextUrl);
+    }
+  }
+  lastPayload = '';
+  renderProjects();
+  menu(false);
+  scroller.scrollTop = 0;
+  await refresh();
+}
+
 async function loadData() {
   const bRes = await fetch('./bundle.json', { cache: 'no-cache' });
   if (bRes.ok) {
@@ -540,29 +627,113 @@ async function loadData() {
 }
 
 async function refresh() {
+  const seq = ++loadSeq;
   try {
+    if (hubMode !== false) {
+      const hub = await loadHubProjects();
+      if (seq !== loadSeq) return;
+      if (hub) {
+        hubMode = true;
+        hubProjects = hub.projects;
+        const nextId = resolveProjectId(hubProjects);
+        const projectsChanged = hub.raw !== lastProjectsRaw || nextId !== currentProjectId;
+        lastProjectsRaw = hub.raw;
+        currentProjectId = nextId;
+        if (currentProjectId && queryProjectId() !== currentProjectId) {
+          const nextUrl = location.pathname + '?project=' + encodeURIComponent(currentProjectId) + location.hash;
+          history.replaceState(1, '', nextUrl);
+        }
+        if (projectsChanged) renderProjects();
+        if (!currentProjectId) {
+          bundle = null;
+          lastPayload = '';
+          $('brand').textContent = '설계 지도';
+          document.title = '설계 지도';
+          $('bar').replaceChildren(h('h1', {}, '설계 지도'), opener);
+          $('nav').replaceChildren();
+          $('panel').hidden = true;
+          $('panel').replaceChildren();
+          $('view').className = 'read';
+          $('view').replaceChildren(h('p', { class: 'none' }, '등록된 프로젝트가 없습니다. CLI에서 design-map project add <repo-dir>로 추가하세요.'));
+          $('err').textContent = '';
+          return;
+        }
+        const bRes = await fetch('./api/projects/' + encodeURIComponent(currentProjectId) + '/bundle', { cache: 'no-cache' });
+        if (seq !== loadSeq) return;
+        if (!bRes.ok) {
+          let msg = `HTTP ${bRes.status}`;
+          try {
+            const errData = await bRes.json();
+            if (errData?.error) msg = errData.error;
+          } catch {}
+          throw Error(msg);
+        }
+        const raw = await bRes.text();
+        if (seq !== loadSeq) return;
+        const parsed = JSON.parse(raw);
+        if (raw !== lastPayload) {
+          bundle = parsed;
+          lastPayload = raw;
+          draw();
+        }
+        $('err').textContent = '';
+        return;
+      }
+      if (hubMode === null) hubMode = false;
+    }
+
     const { raw, parsed } = await loadData();
+    if (seq !== loadSeq) return;
     if (raw !== lastPayload) {
       bundle = parsed;
       lastPayload = raw;
       draw();
     }
     $('err').textContent = '';
-  } catch {
-    $('err').textContent = '설계 지도 데이터를 불러오지 못했습니다';
+  } catch (err) {
+    if (seq !== loadSeq) return;
+    if (hubMode && currentProjectId) {
+      const activeProj = hubProjects.find(p => p.id === currentProjectId);
+      $('brand').textContent = activeProj?.name || currentProjectId;
+      $('bar').replaceChildren(h('h1', {}, activeProj?.name || currentProjectId), opener);
+      $('view').replaceChildren();
+      $('panel').hidden = true;
+      $('panel').replaceChildren();
+      $('err').textContent = `프로젝트 데이터를 불러오지 못했습니다 (${err?.message || '오류'})`;
+    } else {
+      $('err').textContent = '설계 지도 데이터를 불러오지 못했습니다';
+    }
   }
 }
 
 addEventListener('click', e => {
   const a = e.target.closest('a');
-  if (!bundle || !a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.href.split('#')[0] !== location.href.split('#')[0]) return;
+  if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  if (a.dataset.project) {
+    e.preventDefault();
+    switchProject(a.dataset.project, true);
+    return;
+  }
+  if (!bundle || a.href.split('#')[0] !== location.href.split('#')[0]) return;
   e.preventDefault();
   menu(false);
-  if (a.hash !== location.hash) history.pushState(1, '', a.hash || '#');
+  const nextUrl = location.pathname + location.search + (a.hash || '');
+  if (a.hash !== location.hash) history.pushState(1, '', nextUrl);
   scroller.scrollTop = 0;
   draw();
 });
 addEventListener('hashchange', () => { menu(false); draw(); });
+addEventListener('popstate', () => {
+  menu(false);
+  if (hubMode) {
+    const qId = queryProjectId();
+    if (qId && qId !== currentProjectId && hubProjects.some(p => p.id === qId)) {
+      switchProject(qId, false);
+      return;
+    }
+  }
+  draw();
+});
 wide.addEventListener('change', draw);
 document.addEventListener('visibilitychange', () => !document.hidden && refresh());
 setInterval(() => !document.hidden && refresh(), 5000);
