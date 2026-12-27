@@ -30,11 +30,7 @@ on:
         description: Optional PAT with contents/pull-requests write to open auto-merging revert PRs
         required: false
 
-permissions:
-  contents: write
-  actions: write
-  issues: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   auto-revert:
@@ -50,7 +46,7 @@ jobs:
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.GH_PAT || github.token }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -221,6 +217,7 @@ jobs:
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          SERVER_URL: ${{ github.server_url }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ inputs.head_sha }}
           SHORT_SHA: ${{ steps.judge.outputs.short_sha }}
@@ -266,7 +263,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git fetch origin "$BASE_BRANCH"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_PAT" | base64 | tr -d '\r\n')"
+          printf '::add-mask::%s\n' "$AUTH_HEADER"
+
+          git -c "http.${SERVER_URL}/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch origin "$BASE_BRANCH"
           git checkout -B "$BRANCH_NAME" "origin/${BASE_BRANCH}"
 
           PARENT_COUNT="$(git rev-list --parents -n 1 "$HEAD_SHA" | awk '{print NF - 1}')"
@@ -285,7 +285,7 @@ jobs:
             exit 0
           fi
 
-          git push --force-with-lease origin "HEAD:${BRANCH_NAME}"
+          git -c "http.${SERVER_URL}/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" push --force-with-lease origin "HEAD:${BRANCH_NAME}"
 
           PR_BODY="$(cat <<EOF
           ${MARKER}

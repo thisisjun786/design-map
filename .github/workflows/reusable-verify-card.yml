@@ -44,9 +44,7 @@ on:
         required: false
         default: ''
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
   verify-card:
@@ -60,6 +58,7 @@ jobs:
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

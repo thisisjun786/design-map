@@ -34,6 +34,9 @@ describe('ci-kit irreversible paths', () => {
   it('exposes frozen DEFAULT_IRREVERSIBLE_PREFIXES with expected boundaries', () => {
     assert.ok(Object.isFrozen(DEFAULT_IRREVERSIBLE_PREFIXES));
     assert.deepEqual(DEFAULT_IRREVERSIBLE_PREFIXES, [
+      '.github/workflows/',
+      '.design-map/POLICY.md',
+      'deny.toml',
       'migrations/',
       'contracts/',
       'crates/contract/',
@@ -83,9 +86,23 @@ describe('ci-kit irreversible paths', () => {
       'contracts',
     ]);
 
-    // Default prefixes match crates/permission/ without passing prefixes explicitly
-    const defaultHits = findIrreversiblePaths(['./crates/permission/src/lib.rs', 'README.md']);
-    assert.deepEqual(defaultHits, ['crates/permission/src/lib.rs']);
+    // Default prefixes match CI/policy tamper boundaries and crates/permission/ without passing prefixes explicitly
+    const defaultHits = findIrreversiblePaths([
+      './crates/permission/src/lib.rs',
+      '.github/workflows/ci.yml',
+      '.github/ISSUE_TEMPLATE/bug.md',
+      '.design-map/POLICY.md',
+      '.design-map/map.json',
+      'deny.toml',
+      'deny.toml.example',
+      'README.md',
+    ]);
+    assert.deepEqual(defaultHits, [
+      'crates/permission/src/lib.rs',
+      '.github/workflows/ci.yml',
+      '.design-map/POLICY.md',
+      'deny.toml',
+    ]);
   });
 });
 

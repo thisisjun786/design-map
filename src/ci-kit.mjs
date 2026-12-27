@@ -6,6 +6,9 @@ import { checkDesignMap } from './check.mjs';
 import { writeFileAtomic } from './schema.mjs';
 
 export const DEFAULT_IRREVERSIBLE_PREFIXES = Object.freeze([
+  '.github/workflows/',
+  '.design-map/POLICY.md',
+  'deny.toml',
   'migrations/',
   'contracts/',
   'crates/contract/',

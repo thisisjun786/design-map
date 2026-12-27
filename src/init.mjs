@@ -13,6 +13,8 @@ import {
   writeFileAtomic,
 } from './schema.mjs';
 
+export const REUSABLE_WORKFLOW_PIN = '85646c7a32cbefc06e707ea526518eac00bb88b3';
+
 function toSlug(name) {
   const cleaned = name
     .toLowerCase()
@@ -110,16 +112,18 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  # Tip: pin @main to an immutable 40-char commit SHA from thisisjun786/design-map.
   lint-workflows:
-    uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@main
+    permissions:
+      contents: read
+    uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@${REUSABLE_WORKFLOW_PIN} # v0.1.0
 
   design-map:
-    uses: thisisjun786/design-map/.github/workflows/reusable-design-map.yml@main
+    permissions:
+      contents: read
+    uses: thisisjun786/design-map/.github/workflows/reusable-design-map.yml@${REUSABLE_WORKFLOW_PIN} # v0.1.0
     with:
       # Set check_doc: true once docs/DESIGN-MAP.md is generated via \`design-map build --write-doc\`.
       check_doc: false

@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-import { initDesignMap } from '../src/init.mjs';
+import { REUSABLE_WORKFLOW_PIN, initDesignMap } from '../src/init.mjs';
 import { checkDesignMap } from '../src/check.mjs';
 import { listSummary, renderBrief } from '../src/brief.mjs';
 import { buildSite } from '../src/build.mjs';
@@ -190,15 +190,19 @@ describe('design-map init', () => {
       assert.ok(existsSync(join(root, '.design-map/POLICY.md')));
       assert.ok(existsSync(join(root, '.github/workflows/design-map.yml')));
       const workflowYaml = readFileSync(join(root, '.github/workflows/design-map.yml'), 'utf8');
-      assert.match(
-        workflowYaml,
-        /thisisjun786\/design-map\/\.github\/workflows\/reusable-design-map\.yml@main/,
+      assert.match(REUSABLE_WORKFLOW_PIN, /^[0-9a-f]{40}$/);
+      assert.match(workflowYaml, /^permissions: \{\}$/m);
+      assert.ok(
+        workflowYaml.includes(
+          `uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@${REUSABLE_WORKFLOW_PIN} # v0.1.0`,
+        ),
       );
-      assert.match(
-        workflowYaml,
-        /thisisjun786\/design-map\/\.github\/workflows\/reusable-lint-workflows\.yml@main/,
+      assert.ok(
+        workflowYaml.includes(
+          `uses: thisisjun786/design-map/.github/workflows/reusable-design-map.yml@${REUSABLE_WORKFLOW_PIN} # v0.1.0`,
+        ),
       );
-      assert.match(workflowYaml, /commit SHA/i);
+      assert.doesNotMatch(workflowYaml, /@main\b/);
 
       // Scaffolded repo passes check immediately
       const checkRes = checkDesignMap(root);

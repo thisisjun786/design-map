@@ -29,8 +29,7 @@ on:
         required: false
         default: ''
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   design-map-check:
@@ -41,6 +40,8 @@ jobs:
     steps:
       - name: Checkout target repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
