@@ -91,6 +91,11 @@ svg{display:block;flex:none}
 .chip:hover{background:var(--hover);color:var(--label)}
 .chip.on{background:var(--soft);border-color:var(--ring);color:var(--flat-ink)}
 .chip .num{font-size:var(--t-meta)}
+.milestone-filter{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(148px,100%),1fr))}
+.chip.ms{flex-direction:column;align-items:flex-start;gap:3px;height:auto;padding:9px 12px;border-radius:12px;line-height:1.4}
+.chip.ms.on .num{color:var(--flat-ink)}
+.pill.ms{max-width:100%;padding:1px 7px;border:1px solid var(--separator);color:var(--label-2);white-space:normal}
+.row .text .pill.ms{margin-top:6px}
 
 .rows{overflow:hidden}
 .row{position:relative;display:flex;align-items:flex-start;gap:12px;min-height:54px;padding:14px 16px;scroll-margin:100px}
@@ -164,6 +169,12 @@ button.icon{display:none;padding:0;border:0;background:none;cursor:pointer}
  .open .side{display:flex;position:fixed;inset:0;z-index:3;background:var(--sidebar)}
  .open .window{visibility:hidden}
 }
+@media(max-width:600px){
+ .row:has(.ms){flex-wrap:wrap;gap:6px}
+ .row:has(.ms) .text{flex-basis:calc(100% - 26px)}
+ .row:has(.ms)>.pill:first-of-type{margin-left:26px}
+ .row:has(.ms)>svg:last-child{margin-left:auto}
+}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head>
 <body><div id="app">
@@ -177,8 +188,8 @@ button.icon{display:none;padding:0;border:0;background:none;cursor:pointer}
   <main id="main">
     <header class="bar" id="bar"></header>
     <div class="draft" id="draft" hidden>
-      <span class="pill gate">초안 반영 중</span>
-      <div class="seg" role="group" aria-label="보는 버전">
+      <span class="pill gate" id="draft-label">초안 반영 중</span>
+      <div class="seg" id="draft-switch" role="group" aria-label="보는 버전">
         <button type="button" data-view="main" aria-pressed="false">정식 main 보기</button>
         <button type="button" data-view="draft" aria-pressed="true">초안 보기</button>
       </div>
@@ -284,16 +295,24 @@ function itemDialogue(item) {
   return item.dialogue === 'needed' ? 'needed' : 'aligned';
 }
 
+const milestones = () => bundle.milestones ?? [];
+const milestoneOf = item => item.milestone ? milestones().find(m => m.id === item.milestone) : undefined;
+const milestoneName = m => m.version && !m.label.includes(m.version) ? `${m.version} · ${m.label}` : m.label;
+// 마일스톤은 다른 필터 뒤에 붙는다: #m=v1.0, #dneeded&m=v1.0, #xcore/a&m=v1.0
+const withMilestone = (hash, m) => m ? `${hash ? hash + '&' : '#'}m=${encodeURIComponent(m.id)}` : hash;
+
 function buildBrief(item, mode) {
   const eng = bundle.engines.find(e => e.id === item.engine);
   const linked = linkedDecisions(item);
   const dialogue = itemDialogue(item);
+  const ms = milestoneOf(item);
   const out = [
     `# [${eng?.name ?? item.engine} · ${item.tier}] ${item.title}`, '',
     `- **ID:** \`${item.id}\` (${KINDS[item.kind] ?? item.kind})`,
     `- **대담 상태:** ${DIALOGUE[dialogue]?.label ?? dialogue} (\`${dialogue}\`)`,
     `- **코드 상태:** ${STATUS[item.status]?.label ?? item.status} (\`${item.status}\`)`,
     `- **우선순위:** ${TIERS[item.tier] ?? item.tier}`,
+    ...(ms ? [`- **마일스톤:** ${milestoneName(ms)}${ms.id === ms.label ? '' : ` (\`${ms.id}\`)`}${ms.note ? ` — ${ms.note}` : ''}`] : []),
     `- **대상 저장소:** \`${item.target_repo}\``,
     `- **관련 ADR:** ${item.adrs?.length ? item.adrs.map(n => 'ADR ' + n).join(', ') : '-'}`,
     `- **외부 레퍼런스:** ${item.refs?.length ? item.refs.join(', ') : '-'}`,
@@ -366,41 +385,62 @@ function copyBtn(label, text, ghost) {
 const head = (title, n, href, linkLabel = '보기') => h('h2', { class: 'head' }, title, n !== undefined && num(n), href && h('a', { href }, linkLabel, icon('right', 16)));
 const rows = items => h('ol', { class: 'card rows' }, items);
 
-function itemRow(item, selected) {
+function itemRow(item, selected, milestone) {
+  const ms = milestoneOf(item);
   const st = STATUS[item.status] ?? STATUS.planned;
   const dlg = itemDialogue(item);
   return h('li', {}, h('a', {
     class: 'row ' + item.status + (item.id === selected ? ' on' : ''),
-    href: '#x' + item.id,
+    href: withMilestone('#x' + item.id, milestone),
     'data-row': item.id,
     'aria-current': item.id === selected && 'true',
   },
     icon(st.icon, 20),
-    h('div', { class: 'text' }, h('strong', {}, item.title), h('p', {}, item.status === 'shallow' ? item.current_gap : item.scene)),
+    h('div', { class: 'text' }, h('strong', {}, item.title), h('p', {}, item.status === 'shallow' ? item.current_gap : item.scene),
+      ms && h('span', { class: 'pill ms' }, ms.version || ms.label)),
     h('span', { class: 'pill ' + item.tier.toLowerCase() }, item.tier),
     h('span', { class: 'pill d-' + dlg }, DIALOGUE[dlg].label),
     h('span', { class: 'pill ' + item.status }, st.label),
     icon('right', 18)));
 }
 
-function mapView({ status, tier, dialogue, engineId, selected }) {
-  const { engines, items, decisions } = bundle;
+function milestoneBar(milestone, plain) {
+  if (!milestones().length) return null;
+  const chip = (m, label, own) => {
+    const done = own.filter(item => item.status === 'verified').length;
+    const on = m?.id === milestone?.id;
+    return h('a', { class: 'chip ms' + (on ? ' on' : ''), href: withMilestone(plain, on ? undefined : m) || '#', 'aria-current': on && 'true' },
+      h('span', {}, label), num(`검증 ${done}/${own.length} · 남은 ${own.length - done}`));
+  };
+  return [
+    head('마일스톤별 진행'),
+    h('div', { class: 'chips milestone-filter', role: 'group', 'aria-label': '마일스톤 필터' },
+      chip(undefined, '전체', bundle.items),
+      milestones().map(m => chip(m, milestoneName(m), bundle.items.filter(item => item.milestone === m.id)))),
+    milestone?.note && h('p', { class: 'engine-meta' }, milestone.note),
+  ];
+}
+
+function mapView({ status, tier, dialogue, engineId, milestone, plain, selected }) {
+  const { engines, decisions } = bundle;
+  const items = milestone ? bundle.items.filter(item => item.milestone === milestone.id) : bundle.items;
+  const to = hash => withMilestone(hash, milestone) || '#';
   const matches = item => (!status || item.status === status) && (!tier || item.tier === tier) && (!dialogue || itemDialogue(item) === dialogue);
   const counts = { shallow: 0, in_progress: 0, planned: 0, verified: 0 };
   for (const item of items) if ((!tier || item.tier === tier) && (!dialogue || itemDialogue(item) === dialogue)) counts[item.status]++;
 
   const kpis = h('div', { class: 'kpis' }, Object.entries(STATUS).map(([st, meta]) =>
-    h('a', { class: 'kpi ' + st + (status === st ? ' on' : ''), href: status === st ? '#' : '#s' + st },
+    h('a', { class: 'kpi ' + st + (status === st ? ' on' : ''), href: to(status === st ? '' : '#s' + st) },
       h('span', { class: 'k-label' }, meta.label), h('span', { class: 'k-num' }, String(counts[st])))));
 
   const neededCount = items.filter(item => itemDialogue(item) === 'needed').length;
   const alignedCount = items.length - neededCount;
   const tierBar = h('div', { class: 'chips' },
-    h('a', { class: 'chip' + (!tier && !status && !dialogue ? ' on' : ''), href: '#' }, '전체 ', num(items.length)),
-    h('a', { class: 'chip' + (dialogue === 'needed' ? ' on' : ''), href: dialogue === 'needed' ? '#' : '#dneeded' }, '대담 필요 ', num(neededCount)),
-    h('a', { class: 'chip' + (dialogue === 'aligned' ? ' on' : ''), href: dialogue === 'aligned' ? '#' : '#daligned' }, '대담 완료 ', num(alignedCount)),
+    h('a', { class: 'chip' + (!tier && !status && !dialogue ? ' on' : ''), href: to('') }, '전체 ', num(items.length)),
+    h('a', { class: 'chip' + (dialogue === 'needed' ? ' on' : ''), href: to(dialogue === 'needed' ? '' : '#dneeded') }, '대담 필요 ', num(neededCount)),
+    h('a', { class: 'chip' + (dialogue === 'aligned' ? ' on' : ''), href: to(dialogue === 'aligned' ? '' : '#daligned') }, '대담 완료 ', num(alignedCount)),
     ...Object.entries(TIERS).map(([t, label]) =>
-      h('a', { class: 'chip' + (tier === t ? ' on' : ''), href: tier === t ? '#' : '#u' + t }, label, ' ', num(items.filter(item => item.tier === t).length))));
+      h('a', { class: 'chip' + (tier === t ? ' on' : ''), href: to(tier === t ? '' : '#u' + t) }, label, ' ', num(items.filter(item => item.tier === t).length))));
 
   const shallow = items.filter(item => item.status === 'shallow' && matches(item));
   const needsDialogue = items.filter(item => itemDialogue(item) === 'needed' && matches(item));
@@ -411,24 +451,25 @@ function mapView({ status, tier, dialogue, engineId, selected }) {
     const groupItems = items.filter(item => item.engine === e.id && matches(item));
     if (!groupItems.length && (status || tier || dialogue || !engineId)) return null;
     return [
-      head(e.name, e.alias || undefined, !engineId && '#e' + e.id, '이것만 보기'),
+      head(e.name, e.alias || undefined, !engineId && to('#e' + e.id), '이것만 보기'),
       h('p', { class: 'engine-meta' }, e.role),
-      groupItems.length ? rows(groupItems.map(item => itemRow(item, selected))) : h('p', { class: 'none' }, '해당 항목 없음'),
+      groupItems.length ? rows(groupItems.map(item => itemRow(item, selected, milestone))) : h('p', { class: 'none' }, '해당 항목 없음'),
     ];
   });
 
   return [
+    milestoneBar(milestone, plain),
     !engineId && kpis,
     !engineId && tierBar,
     !engineId && !status && !dialogue && !tier && needsDialogue.length > 0 && [
-      head('지금 대담이 필요한 항목', needsDialogue.length, '#dneeded', '대담 필요만 보기'),
-      rows(needsDialogue.map(item => itemRow(item, selected))),
+      head('지금 대담이 필요한 항목', needsDialogue.length, to('#dneeded'), '대담 필요만 보기'),
+      rows(needsDialogue.map(item => itemRow(item, selected, milestone))),
     ],
     !engineId && !status && !dialogue && shallow.length > 0 && [
       head('지금 겉핥기 상태 — 보완 필요', shallow.length),
-      rows(shallow.map(item => itemRow(item, selected))),
+      rows(shallow.map(item => itemRow(item, selected, milestone))),
     ],
-    !engineId && !status && !dialogue && !tier && gates.length > 0 && [
+    !engineId && !status && !dialogue && !tier && !milestone && gates.length > 0 && [
       head('지금 확인 필요', gates.length, '#feed/gate', '결정 피드에서 보기'),
       rows(gates.slice(0, 3).map(d => h('li', {}, h('a', { class: 'row gate', href: '#feed/gate' },
         icon('alert', 20),
@@ -438,6 +479,7 @@ function mapView({ status, tier, dialogue, engineId, selected }) {
     ],
     byGroup('module'),
     byGroup('pillar'),
+    milestone && !engineId && !items.some(matches) && h('p', { class: 'none' }, '해당 항목 없음'),
   ];
 }
 
@@ -451,12 +493,13 @@ function referenceLessons(item) {
   return [...byRef];
 }
 
-function itemDetail(id) {
+function itemDetail(id, milestone) {
   const { engines, items } = bundle;
   const item = items.find(x => x.id === id);
   const eng = engines.find(e => e.id === item.engine);
   const st = STATUS[item.status] ?? STATUS.planned;
   const dlg = itemDialogue(item);
+  const ms = milestoneOf(item);
   const linked = linkedDecisions(item);
   const lessons = referenceLessons(item);
   const evidenceCount = item.evidence_details?.length ?? item.evidence?.length ?? 0;
@@ -467,9 +510,11 @@ function itemDetail(id) {
       h('span', { class: 'pill d-' + dlg }, DIALOGUE[dlg].label),
       h('span', { class: 'pill ' + item.status }, st.label),
       h('span', { class: 'pill ' + item.tier.toLowerCase() }, TIERS[item.tier] ?? item.tier),
-      h('span', { class: 'pill planned' }, eng?.name ?? item.engine)),
+      h('span', { class: 'pill planned' }, eng?.name ?? item.engine),
+      ms && h('span', { class: 'pill ms' }, '마일스톤 ' + milestoneName(ms))),
     h('h2', {}, item.title),
     h('p', { class: 'answer' }, item.scene),
+    ms?.note && h('section', {}, h('h3', {}, '마일스톤 메모'), h('p', { class: 'engine-meta' }, ms.note)),
     dlg === 'needed' && h('p', { class: 'gap-box' }, '대담 필요: 아직 소유자 결정(또는 열린 확인 게이트)이 남아 있어 코드 구현 전 대담이 필요합니다.'),
     h('div', { class: 'actions' },
       copyBtn('에이전트 지시 복사', buildBrief(item, 'agent'), false),
@@ -493,9 +538,11 @@ function itemDetail(id) {
     h('p', { class: 'meta-foot' }, `에이전트용 코드 경로 · 원본 근거 ${evidenceCount}건 · 검증 테스트 ${item.done_when.length}건은 복사 버튼과 CLI(design-map brief)에 포함됩니다 (${hiddenCount}항목)`),
   ];
 
-  const ids = items.map(x => x.id);
+  // 필터 중이면 그 마일스톤 안에서만 넘긴다. 배정이 바뀌어 빠진 항목은 전체 순서로 넘긴다.
+  const scope = milestone && item.milestone === milestone.id ? milestone : undefined;
+  const ids = items.filter(x => !scope || x.milestone === scope.id).map(x => x.id);
   const idx = ids.indexOf(id);
-  const to = targetId => targetId !== undefined && h('a', { class: 'card', href: '#x' + targetId }, items.find(z => z.id === targetId).title);
+  const to = targetId => targetId !== undefined && h('a', { class: 'card', href: withMilestone('#x' + targetId, scope) }, items.find(z => z.id === targetId).title);
   return {
     title: item.title,
     node: h('article', { class: 'detail' }, body, ids.length > 1 && h('nav', { class: 'pager' }, to(ids[idx - 1]), to(ids[idx + 1]))),
@@ -538,13 +585,17 @@ function feedView(sub) {
 
 function route(hash) {
   if (hash === '#feed' || hash.startsWith('#feed/')) return { tab: 'feed', sub: hash.split('/')[1] || 'all', base: '#feed' };
-  const p = hash[1], id = hash.slice(2);
-  if (p === 'e' && bundle.engines.some(e => e.id === id)) return { tab: 'map', engineId: id, base: '#e' + id };
-  if (p === 's' && STATUS[id]) return { tab: 'map', status: id, base: '#s' + id, nav: '' };
-  if (p === 'd' && DIALOGUE[id]) return { tab: 'map', dialogue: id, base: '#d' + id, nav: '' };
-  if (p === 'u' && TIERS[id]) return { tab: 'map', tier: id, base: '#u' + id, nav: '' };
-  if (p === 'x' && bundle.items.some(item => item.id === id)) return { tab: 'map', base: '', focus: id, detailId: id };
-  return { tab: 'map', base: '' };
+  const [, rest = '', key] = hash.match(/^#(?:(.*)&)?m=([^&]+)$/) ?? [];
+  const milestone = key && milestones().find(m => m.id === key || encodeURIComponent(m.id) === key);
+  const plain = key ? '#' + rest : hash;
+  const at = (own, more) => ({ tab: 'map', plain: own, base: withMilestone(own, milestone), nav: '', milestone, ...more });
+  const p = plain[1], id = plain.slice(2);
+  if (p === 'e' && bundle.engines.some(e => e.id === id)) return at(plain, { engineId: id, nav: plain });
+  if (p === 's' && STATUS[id]) return at(plain, { status: id });
+  if (p === 'd' && DIALOGUE[id]) return at(plain, { dialogue: id });
+  if (p === 'u' && TIERS[id]) return at(plain, { tier: id });
+  if (p === 'x' && bundle.items.some(item => item.id === id)) return at('', { focus: id, detailId: id });
+  return at('');
 }
 
 const back = (href, label, ic = 'left') => h('a', { class: 'icon back', href: href || '#', 'aria-label': label }, icon(ic, 20));
@@ -555,38 +606,40 @@ function draw() {
   $('brand').textContent = projectName;
 
   const r = route(location.hash);
-  const own = r.detailId ? itemDetail(r.detailId) : null;
+  const own = r.detailId ? itemDetail(r.detailId, r.milestone) : null;
   const beside = own && wide.matches, full = own && !beside;
-  const title = full ? own.title
-    : r.tab === 'feed' ? '결정 피드'
-    : r.engineId ? bundle.engines.find(e => e.id === r.engineId)?.name
-    : r.status ? STATUS[r.status].label
-    : r.dialogue ? DIALOGUE[r.dialogue].label
-    : r.tier ? TIERS[r.tier]
-    : `${projectName} 설계 지도`;
+  const picked = [
+    r.engineId ? bundle.engines.find(e => e.id === r.engineId)?.name
+      : r.status ? STATUS[r.status].label
+      : r.dialogue ? DIALOGUE[r.dialogue].label
+      : r.tier && TIERS[r.tier],
+    r.milestone && milestoneName(r.milestone),
+  ].filter(Boolean).join(' · ');
+  const title = full ? own.title : r.tab === 'feed' ? '결정 피드' : picked || `${projectName} 설계 지도`;
   document.title = `${title} · ${projectName}`;
 
-  const showBack = full || (r.tab === 'map' && (r.engineId || r.status || r.dialogue || r.tier));
+  const showBack = full || (r.tab === 'map' && picked);
   $('bar').replaceChildren(...[showBack && back(full ? r.base : '#', '뒤로'), h('h1', {}, title), opener].filter(Boolean));
   $('view').className = full || r.tab === 'feed' ? 'read' : '';
-  $('view').replaceChildren(...[full ? own.node : r.tab === 'feed' ? feedView(r.sub) : mapView({ status: r.status, tier: r.tier, dialogue: r.dialogue, engineId: r.engineId, selected: r.focus })].flat(Infinity).filter(Boolean));
+  $('view').replaceChildren(...[full ? own.node : r.tab === 'feed' ? feedView(r.sub) : mapView({ ...r, selected: r.focus })].flat(Infinity).filter(Boolean));
 
   $('panel').hidden = !beside;
   $('panel').replaceChildren(...beside ? [h('header', { class: 'bar' }, h('h1', {}, own.title), back(r.base, '닫기', 'x')), own.node] : []);
 
-  const here = target => (r.nav ?? r.base) === target && 'page';
+  const here = target => r.nav === target && 'page';
   if (r.tab === 'map') {
-    const { engines, items } = bundle;
+    const { engines } = bundle;
+    const items = r.milestone ? bundle.items.filter(item => item.milestone === r.milestone.id) : bundle.items;
     const engLinks = grp => engines.filter(e => e.group === grp).map(e => {
       const groupItems = items.filter(item => item.engine === e.id);
       const warn = groupItems.some(item => item.status === 'shallow');
       const href = '#e' + e.id;
-      return h('a', { href, class: warn && 'warn', 'aria-current': here(href) }, icon(warn ? 'alert' : 'layers'), h('span', {}, e.name), num(groupItems.length));
+      return h('a', { href: withMilestone(href, r.milestone), class: warn && 'warn', 'aria-current': here(href) }, icon(warn ? 'alert' : 'layers'), h('span', {}, e.name), num(groupItems.length));
     });
     const modules = engLinks('module');
     const pillars = engLinks('pillar');
     $('nav').replaceChildren(
-      h('a', { href: '#', 'aria-current': here('') }, icon('house'), h('span', {}, '전체 설계 지도'), num(items.length)),
+      h('a', { href: '#', 'aria-current': here('') }, icon('house'), h('span', {}, '전체 설계 지도'), num(bundle.items.length)),
       ...(modules.length ? [h('p', { class: 'group' }, '모듈'), ...modules] : []),
       ...(pillars.length ? [h('p', { class: 'group' }, '횡단 개념 · 원칙'), ...pillars] : []),
     );
@@ -620,6 +673,8 @@ function resolveProjectId(projects) {
 function renderDraft(draft) {
   if (!draft) viewMain = false;
   $('draft').hidden = !draft;
+  $('draft-label').textContent = draft?.needsMilestones ? '이전 초안에 출시 시기가 없어 정식 지도를 표시합니다' : '초안 반영 중';
+  $('draft-switch').hidden = !!draft?.needsMilestones;
   for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String((b.dataset.view === 'main') === viewMain));
 }
 
@@ -717,6 +772,7 @@ async function loadData() {
       engines: map.engines ?? [],
       items: map.items ?? [],
       decisions: dec.entries ?? [],
+      milestones: map.milestones ?? Array.from(new Set((map.items ?? []).map(item => item.milestone).filter(Boolean)), id => ({ id, label: id })),
     },
   };
 }

@@ -44,6 +44,10 @@ export function loadProject(dataDir, project, viewMain = false) {
 
   const draft = readJsonFile(file, 'draft.json');
   if (!sameProject(main, draft)) return main;
+  // Keep pre-migration work on disk, but do not let it hide the release plan.
+  if (main.map.milestones && !draft.map.milestones) {
+    return { ...main, draft: { ...metadata(draft), needsMilestones: true } };
+  }
   if (confirmed(main, draft)) {
     rmSync(file, { force: true });
     return main;
@@ -75,6 +79,9 @@ export function saveDraft(dataDir, project, body) {
 
   const main = loadDesignMap(project.dir);
   if (!sameProject(main, body)) throw new DesignMapError('Draft project does not match this repository');
+  if (main.map.milestones && map.milestones === undefined) {
+    throw new DesignMapError('This project requires milestones. Update the draft from the current map.');
+  }
   checkLoadedDesignMap({ ...main, map, decisions });
   if (confirmed(main, body)) {
     clearDraft(dataDir, project);

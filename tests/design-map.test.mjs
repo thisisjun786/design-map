@@ -520,6 +520,24 @@ describe('design-map evidence takeaway / avoid', () => {
     });
   });
 
+  it('keeps copyable milestone briefs identical to the CLI for declared and standalone releases', () => {
+    withRepo({}, root => {
+      const path = join(root, '.design-map/map.json');
+      const map = JSON.parse(readFileSync(path, 'utf8'));
+      for (const declarations of [undefined, [{ id: 'launch', label: '첫 출시', version: '0.0.1', note: '공개 전' }]]) {
+        map.milestones = declarations;
+        for (const item of map.items) item.milestone = declarations ? 'launch' : '0.0.1';
+        writeJson(path, map);
+        buildSite(root, { outDir: 'site' });
+        const bundle = JSON.parse(readFileSync(join(root, 'site/bundle.json'), 'utf8'));
+        const { buildBrief } = loadViewer(bundle);
+        for (const format of ['agent', 'issue']) {
+          assert.equal(buildBrief(bundle.items[0], format), renderBrief(map.items[0].id, { root, format }));
+        }
+      }
+    });
+  });
+
   it('groups viewer lessons by ref and hides the section when there are none', () => {
     withRepo(lessons, (root) => {
       buildSite(root, { outDir: 'site' });
@@ -592,6 +610,115 @@ describe('design-map evidence takeaway / avoid', () => {
       assert.throws(() => checkDesignMap(root), /dialogue: must be one of needed, aligned/);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('release milestones', () => {
+  const first = { id: 'first-release', label: '첫 출시', version: '0.0.1', note: '출시 전 | 검증' };
+  const later = { id: 'later', label: '후속' };
+
+  function fixture(t) {
+    const root = createValidRepo();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const path = join(root, '.design-map/map.json');
+    const map = JSON.parse(readFileSync(path, 'utf8'));
+    const save = () => writeJson(path, map);
+    const build = () => {
+      execFileSync(process.execPath, [BIN_PATH, 'build', '--dir', root, '--write-doc']);
+      assert.ok(checkDesignMap(root, { checkDoc: true }).docChecked);
+      return {
+        doc: readFileSync(join(root, 'docs/DESIGN-MAP.md'), 'utf8'),
+        bundle: JSON.parse(readFileSync(join(root, '.design-map/dist/bundle.json'), 'utf8')),
+      };
+    };
+    return { root, map, save, build };
+  }
+
+  it('preserves the v2 layout until a project opts in, then groups standalone versions', t => {
+    const { root, map, save, build } = fixture(t);
+    const legacy = build();
+    assert.doesNotMatch(legacy.doc, /Milestone/);
+    assert.ok(legacy.doc.includes('| ID | Tier | Dialogue | Code Status | Title | Focus |'));
+    assert.ok(!('milestones' in legacy.bundle));
+    assert.doesNotMatch(renderBrief(map.items[0].id, { root }), /마일스톤/);
+
+    for (const item of map.items) item.milestone = '0.1.0-rc.1';
+    save();
+    const { doc, bundle } = build();
+    assert.deepEqual(bundle.milestones, [{ id: '0.1.0-rc.1', label: '0.1.0-rc.1' }]);
+    assert.ok(doc.includes('| 0.1.0-rc.1 | 1 / 2 | 1 |'));
+    assert.match(renderBrief(map.items[0].id, { root }), /마일스톤.*0\.1\.0-rc\.1/);
+  });
+
+  it('keeps declared order and empty releases, counts verified cards and labels briefs', t => {
+    const { root, map, save, build } = fixture(t);
+    map.project.issue_language = 'en';
+    map.milestones = [first, later, { id: 'rolling', label: '상시' }];
+    map.items[0].milestone = 'rolling';
+    map.items[1].en_title = 'Check boundaries';
+    map.items[1].milestone = first.id;
+    save();
+    const { doc, bundle } = build();
+    assert.deepEqual(bundle.milestones, map.milestones);
+    assert.equal(bundle.items[1].milestone, first.id);
+    assert.ok(doc.includes('| 0.0.1 · 첫 출시 | 1 / 1 | 0 | 출시 전 \\| 검증 |\n| 후속 | 0 / 0 | 0 |'));
+    assert.ok(doc.includes('| 상시 | 0 / 1 | 1 |'));
+    assert.equal(doc.match(/\| Milestone \|/g).length, 3);
+    assert.match(doc, /boundaries\/strict-check.*0\.0\.1 · 첫 출시/);
+    assert.match(doc, /runtime\/turn-drain.*\| 상시 \|/);
+    for (const format of ['issue', 'agent']) {
+      assert.match(renderBrief(map.items[1].id, { root, format }), /마일스톤.*0\.0\.1 · 첫 출시/);
+    }
+  });
+
+  it('requires every card to reference a declared milestone, including newly initialized projects', t => {
+    const root = makeTempRepo();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    initDesignMap(root, { name: 'Demo', repo: 'org/demo' });
+    const path = join(root, '.design-map/map.json');
+    const map = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(map.items[0].milestone, map.milestones[0].id);
+    assert.equal(checkDesignMap(root).mechanisms, 1);
+    delete map.items[0].milestone;
+    writeJson(path, map);
+    assert.throws(() => checkDesignMap(root), /bootstrap-guard\)\.milestone: required/);
+    delete map.milestones;
+    writeJson(path, map);
+    assert.throws(() => checkDesignMap(root), /milestones: required by policy/);
+  });
+
+  it('rejects broken declarations, unknown IDs and invalid standalone versions', t => {
+    const { root, map, save } = fixture(t);
+    function reject(pattern) {
+      save();
+      assert.throws(() => checkDesignMap(root), pattern);
+    }
+    for (const item of map.items) item.milestone = first.id;
+    for (const value of [null, {}, [null], [first, first], [{ id: '' }], [{ ...first, label: ' ' }],
+      [{ ...first, note: 1 }], [{ ...first, version: false }], [{ ...first, github_milestone: '' }],
+      [{ ...first, unexpected: 'key' }]]) {
+      map.milestones = value;
+      reject(/map\.json\.milestones/);
+    }
+    for (const milestones of [[], [first]]) {
+      map.milestones = milestones;
+      map.items[0].milestone = '0.0.1';
+      reject(/unknown milestone/);
+    }
+    delete map.milestones;
+    delete map.items[1].milestone;
+    for (const value of [null, 1, '', 'first-release', '0.0.1 ', '1.2.3..', '1.2.3-', '01.2.3', '1.2.3-rc.01']) {
+      map.items[0].milestone = value;
+      reject(/\.milestone/);
+    }
+    delete map.items[0].milestone;
+    map.project.issue_language = 'english';
+    reject(/issue_language/);
+    map.project.issue_language = 'en';
+    for (const value of [1, '한글 제목', ' ', 'two\nlines']) {
+      map.items[1].en_title = value;
+      reject(/en_title/);
     }
   });
 });
@@ -740,7 +867,8 @@ describe('design-map build & CLI', () => {
         [BIN_PATH, 'issue', 'open', 'core/bootstrap-guard', '--dir', root, '--dry-run'],
         { encoding: 'utf8' },
       );
-      assert.match(dryIssueOut, /Title: \[Core · P0\]/);
+      assert.match(dryIssueOut, /Title: feat\(core\): bootstrap-guard/);
+      assert.match(dryIssueOut, /마일스톤.*first-release/);
 
       execFileSync(
         process.execPath,

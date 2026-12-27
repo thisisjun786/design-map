@@ -92,6 +92,28 @@ test('each project owns its draft, repeated pushes replace it and already publis
   assert.equal((await fetch(hub.url + '/drafts/other-view/draft.json')).status, 404);
 });
 
+test('legacy drafts cannot hide a newly adopted release plan or overwrite it', async t => {
+  const { dir, body, dataDir, post, get } = await fixture(t);
+  const path = join(dir, 'map.json');
+  const official = readFileSync(path, 'utf8');
+  const legacy = JSON.parse(official);
+  delete legacy.policy.require_milestone;
+  delete legacy.milestones;
+  delete legacy.items[0].milestone;
+  writeFileSync(path, JSON.stringify(legacy));
+  const oldDraft = { ...body, map: legacy };
+  assert.equal((await post(oldDraft)).status, 200);
+  assert.equal((await get()).milestones, undefined);
+  writeFileSync(path, official);
+  const current = await get();
+  assert.equal(current.draft.needsMilestones, true);
+  assert.equal(current.items[0].milestone, 'first-release');
+  assert.ok(existsSync(join(dataDir, 'drafts/custom-id/draft.json')));
+  assert.equal((await post(oldDraft)).status, 400);
+  assert.equal((await post()).status, 200);
+  assert.equal((await get()).draft.needsMilestones, undefined);
+});
+
 test('token is mandatory for either write, including when the server is unconfigured', async t => {
   const { verifier, post, clear, get } = await fixture(t);
   assert.equal((await post(undefined, {})).status, 401);
@@ -174,6 +196,8 @@ test('draft CLI uses a host-specific token, sends only the two documents, and cl
   const args = ['--project', 'custom-id', '--hub', hub.url + '/'];
   const cli = (action, ...flags) => run(process.execPath, [bin, 'draft', action, ...args, ...flags], { env });
   const push = () => cli('push', '--dir', repo, '--note', body.note, '--base-commit', body.baseCommit);
+  body.map.milestones = [{ id: 'first-release', version: '0.0.1', label: '첫 출시' }];
+  body.map.items[0].milestone = 'first-release';
   writeFileSync(join(dir, 'map.json'), JSON.stringify(body.map));
   writeFileSync(join(dir, 'decisions.json'), JSON.stringify(body.decisions));
   writeFileSync(join(dir, 'private.txt'), 'do not upload');
@@ -185,6 +209,20 @@ test('draft CLI uses a host-specific token, sends only the two documents, and cl
   assert.equal((result.stdout + result.stderr).includes(token), false);
   const bundle = await get();
   assert.equal(bundle.draft.baseCommit, body.baseCommit);
+  assert.deepEqual(bundle.milestones, body.map.milestones);
+  assert.equal(bundle.items[0].milestone, 'first-release');
+  assert.equal((await get('?view=main')).milestones[0].version, undefined);
+  delete body.map.items[0].milestone;
+  writeFileSync(join(dir, 'map.json'), JSON.stringify(body.map));
+  await assert.rejects(push, /milestone: required/);
+  body.map.items[0].milestone = 'next';
+  writeFileSync(join(dir, 'map.json'), JSON.stringify(body.map));
+  await assert.rejects(push, /unknown milestone/);
+  assert.deepEqual(await get(), bundle);
+  body.map.milestones.push({ id: 'next', version: '0.1.0', label: '다음' });
+  writeFileSync(join(dir, 'map.json'), JSON.stringify(body.map));
+  await push();
+  assert.equal((await get()).items[0].milestone, 'next');
   assert.equal(bundle.decisions[0].now, body.decisions.entries[0].now);
   assert.equal(JSON.stringify(bundle).includes('do not upload'), false);
   env.DESIGN_MAP_DRAFT_TOKEN = 'wrong';

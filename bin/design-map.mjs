@@ -28,7 +28,7 @@ Commands:
   brief    [id] [--dir <path>] [--list] [--agent | --issue]
            Print item summary (--list) or anti-shallow Markdown brief for an agent or GitHub issue.
 
-  issue    open <id> [--dir <path>] [--dry-run] [--doc <path>]
+  issue    open <id> [--dir <path>] [--dry-run] [--doc <path>] [--title <title>] [--milestone <title>]
            Open a GitHub issue for an aligned item on start and link its number in map.json (idempotent).
 
   build    [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
@@ -69,6 +69,8 @@ function parseArgs(argv) {
     'project',
     'base-commit',
     'note',
+    'title',
+    'milestone',
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -163,19 +165,32 @@ async function main() {
     case 'issue': {
       const sub = positional[1];
       if (sub !== 'open' || !positional[2]) {
-        throw new Error('Usage: design-map issue open <id> [--dir <path>] [--dry-run] [--doc <path>]');
+        throw new Error(
+          'Usage: design-map issue open <id> [--dir <path>] [--dry-run] [--doc <path>] [--title <title>] [--milestone <title>]',
+        );
       }
       const res = openIssue(positional[2], {
         root: dir,
         dryRun: Boolean(flags['dry-run']),
         docPath: flags.doc ?? 'docs/DESIGN-MAP.md',
+        title: flags.title,
+        milestone: flags.milestone,
+        defaultIssueLanguage: 'en',
       });
       if (res.status === 'existing') {
         console.log(`Already linked (${res.id}): ${res.urls.join(', ')}`);
       } else if (res.status === 'dry_run') {
-        console.log(`Repo: ${res.repo}\nTitle: ${res.title}\n\n${res.body}`);
+        console.log(`Repo: ${res.repo}\nTitle: ${res.title}`);
+        if (res.milestone) {
+          console.log(`Milestone: ${res.milestone}`);
+        } else if (res.milestoneRef) {
+          console.log(`Milestone: ${res.milestoneRef} (auto, resolved on create)`);
+        }
+        console.log(`\n${res.body}`);
       } else {
         console.log(`Opened #${res.issue} for ${res.id} -> ${res.url}`);
+        if (res.milestone) console.log(`  GitHub milestone: ${res.milestone}`);
+        if (res.milestone === null) console.log('  Warning: no matching open GitHub milestone. The issue has no milestone.');
         console.log(`  linked in .design-map/map.json${res.docSynced ? ' (doc synced)' : ''}`);
       }
       return;
