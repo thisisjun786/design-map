@@ -92,6 +92,28 @@ test('each project owns its draft, repeated pushes replace it and already publis
   assert.equal((await fetch(hub.url + '/drafts/other-view/draft.json')).status, 404);
 });
 
+test('legacy drafts cannot hide a newly adopted release plan or overwrite it', async t => {
+  const { dir, body, dataDir, post, get } = await fixture(t);
+  const path = join(dir, 'map.json');
+  const official = readFileSync(path, 'utf8');
+  const legacy = JSON.parse(official);
+  delete legacy.policy.require_milestone;
+  delete legacy.milestones;
+  delete legacy.items[0].milestone;
+  writeFileSync(path, JSON.stringify(legacy));
+  const oldDraft = { ...body, map: legacy };
+  assert.equal((await post(oldDraft)).status, 200);
+  assert.equal((await get()).milestones, undefined);
+  writeFileSync(path, official);
+  const current = await get();
+  assert.equal(current.draft.needsMilestones, true);
+  assert.equal(current.items[0].milestone, 'first-release');
+  assert.ok(existsSync(join(dataDir, 'drafts/custom-id/draft.json')));
+  assert.equal((await post(oldDraft)).status, 400);
+  assert.equal((await post()).status, 200);
+  assert.equal((await get()).draft.needsMilestones, undefined);
+});
+
 test('token is mandatory for either write, including when the server is unconfigured', async t => {
   const { verifier, post, clear, get } = await fixture(t);
   assert.equal((await post(undefined, {})).status, 401);

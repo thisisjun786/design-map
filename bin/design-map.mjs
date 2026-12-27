@@ -175,6 +175,7 @@ async function main() {
         docPath: flags.doc ?? 'docs/DESIGN-MAP.md',
         title: flags.title,
         milestone: flags.milestone,
+        defaultIssueLanguage: 'en',
       });
       if (res.status === 'existing') {
         console.log(`Already linked (${res.id}): ${res.urls.join(', ')}`);
@@ -188,6 +189,8 @@ async function main() {
         console.log(`\n${res.body}`);
       } else {
         console.log(`Opened #${res.issue} for ${res.id} -> ${res.url}`);
+        if (res.milestone) console.log(`  GitHub milestone: ${res.milestone}`);
+        if (res.milestone === null) console.log('  Warning: no matching open GitHub milestone. The issue has no milestone.');
         console.log(`  linked in .design-map/map.json${res.docSynced ? ' (doc synced)' : ''}`);
       }
       return;

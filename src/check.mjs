@@ -38,7 +38,7 @@ const SLUG_RE = /^[a-z][a-z0-9-]*$/;
 const ITEM_ID_RE = /^[a-z0-9-]+\/[a-z0-9-]+$/;
 const ENTRY_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const MILESTONE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/;
-const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const VERSION_RE = /^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const ADR_RE = /^\d{4}$/;
 const URL_RE = /^https?:\/\/\S+$/i;
 
@@ -205,6 +205,12 @@ export function checkLoadedDesignMap(
     if (map.policy.require_proof_for_verified !== true) {
       errors.push('map.json.policy.require_proof_for_verified: must be true');
     }
+    if (map.policy.require_milestone !== undefined && map.policy.require_milestone !== true) {
+      errors.push('map.json.policy.require_milestone: must be true when set');
+    }
+    if (map.policy.require_milestone === true && map.milestones === undefined) {
+      errors.push('map.json.milestones: required by policy.require_milestone');
+    }
   }
 
   // Validate engines
@@ -346,8 +352,11 @@ export function checkLoadedDesignMap(
         checkText(item.milestone, 80, field, errors);
         if (milestoneIds && !milestoneIds.has(item.milestone)) {
           errors.push(`${field}: unknown milestone ID`);
-        } else if (!milestoneIds && typeof item.milestone === 'string' && !VERSION_RE.test(item.milestone)) {
-          errors.push(field + ': expected a version such as 0.0.1 or a declared milestone ID');
+        } else if (!milestoneIds && typeof item.milestone === 'string') {
+          const match = item.milestone.match(VERSION_RE);
+          if (!match || match[1]?.split('.').some(part => /^0\d+$/.test(part))) {
+            errors.push(field + ': expected a version such as 0.0.1 or a declared milestone ID');
+          }
         }
       }
       checkText(item.scene, policy.max_scene_chars, `${label}.scene`, errors);

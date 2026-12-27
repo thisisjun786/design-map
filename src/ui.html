@@ -188,8 +188,8 @@ button.icon{display:none;padding:0;border:0;background:none;cursor:pointer}
   <main id="main">
     <header class="bar" id="bar"></header>
     <div class="draft" id="draft" hidden>
-      <span class="pill gate">초안 반영 중</span>
-      <div class="seg" role="group" aria-label="보는 버전">
+      <span class="pill gate" id="draft-label">초안 반영 중</span>
+      <div class="seg" id="draft-switch" role="group" aria-label="보는 버전">
         <button type="button" data-view="main" aria-pressed="false">정식 main 보기</button>
         <button type="button" data-view="draft" aria-pressed="true">초안 보기</button>
       </div>
@@ -673,6 +673,8 @@ function resolveProjectId(projects) {
 function renderDraft(draft) {
   if (!draft) viewMain = false;
   $('draft').hidden = !draft;
+  $('draft-label').textContent = draft?.needsMilestones ? '이전 초안에 출시 시기가 없어 정식 지도를 표시합니다' : '초안 반영 중';
+  $('draft-switch').hidden = !!draft?.needsMilestones;
   for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String((b.dataset.view === 'main') === viewMain));
 }
 

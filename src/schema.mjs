@@ -103,6 +103,7 @@ export const ALLOWED_POLICY_KEYS = new Set([
   'adr_mode',
   'long_spec_docs',
   'require_proof_for_verified',
+  'require_milestone',
 ]);
 export const ALLOWED_ENGINE_KEYS = new Set([
   'id',

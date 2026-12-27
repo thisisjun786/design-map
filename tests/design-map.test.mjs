@@ -683,6 +683,9 @@ describe('release milestones', () => {
     delete map.items[0].milestone;
     writeJson(path, map);
     assert.throws(() => checkDesignMap(root), /bootstrap-guard\)\.milestone: required/);
+    delete map.milestones;
+    writeJson(path, map);
+    assert.throws(() => checkDesignMap(root), /milestones: required by policy/);
   });
 
   it('rejects broken declarations, unknown IDs and invalid standalone versions', t => {
@@ -705,7 +708,7 @@ describe('release milestones', () => {
     }
     delete map.milestones;
     delete map.items[1].milestone;
-    for (const value of [null, 1, '', 'first-release', '0.0.1 ', '1.2.3..', '1.2.3-']) {
+    for (const value of [null, 1, '', 'first-release', '0.0.1 ', '1.2.3..', '1.2.3-', '01.2.3', '1.2.3-rc.01']) {
       map.items[0].milestone = value;
       reject(/\.milestone/);
     }

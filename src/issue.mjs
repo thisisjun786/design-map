@@ -21,16 +21,18 @@ function defaultRunGh({ repo, title, body, milestone, milestoneCandidates, cwd }
   }
   const args = ['issue', 'create', '--repo', repo, '--title', title, '--body-file', '-'];
   if (milestone) args.push('--milestone', milestone);
-  return execFileSync('gh', args, {
+  const output = execFileSync('gh', args, {
     cwd,
     input: body,
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
   }).trim();
+  return { output, milestone };
 }
 
-function resolveIssueTitle(item, engine, language, title = item.en_title) {
+function resolveIssueTitle(item, engine, language, title) {
   const english = language === 'en';
+  if (language !== 'ko') title ??= item.en_title;
   if (title === undefined) {
     if (!english) return `[${engine?.name ?? item.engine} · ${item.tier}] ${item.title}`;
     return `feat(${item.engine}): ${item.id.split('/')[1]}`;
@@ -50,6 +52,7 @@ export function openIssue(
     docPath = 'docs/DESIGN-MAP.md',
     title: explicitTitle,
     milestone: explicitMilestone,
+    defaultIssueLanguage,
     runGh = defaultRunGh,
   } = {},
 ) {
@@ -85,12 +88,13 @@ export function openIssue(
     };
   }
 
-  if (map.milestones !== undefined || item.milestone !== undefined ||
+  if (map.milestones !== undefined || map.policy?.require_milestone || item.milestone !== undefined ||
       map.project.issue_language !== undefined || item.en_title !== undefined) {
     checkLoadedDesignMap(loaded);
   }
   const engine = map.engines.find((e) => e.id === item.engine);
-  const title = resolveIssueTitle(item, engine, map.project.issue_language, explicitTitle);
+  const language = map.project.issue_language ?? defaultIssueLanguage;
+  const title = resolveIssueTitle(item, engine, language, explicitTitle);
   const release = map.milestones?.find(m => m.id === item.milestone);
   const milestone = explicitMilestone ?? release?.github_milestone;
   if (milestone !== undefined && (typeof milestone !== 'string' || !milestone.trim() || /[\r\n]/.test(milestone))) {
@@ -114,9 +118,9 @@ export function openIssue(
   const milestoneCandidates = !milestone && item.milestone
     ? [release?.version, release?.label, item.milestone].filter(Boolean)
     : undefined;
-  let rawOut;
+  let created;
   try {
-    rawOut = runGh({ repo, title, body, cwd: loaded.root, milestone, milestoneCandidates });
+    created = runGh({ repo, title, body, cwd: loaded.root, milestone, milestoneCandidates });
   } catch (err) {
     const detail = err?.stderr ? String(err.stderr).trim() : err instanceof Error ? err.message : String(err);
     throw new DesignMapError(`Failed to create GitHub issue via gh: ${detail}`, {
@@ -124,6 +128,7 @@ export function openIssue(
     });
   }
 
+  const rawOut = created?.output ?? created;
   const urlMatch = String(rawOut).match(/https:\/\/[^\s]+\/issues\/(\d+)\b/);
   if (!urlMatch) {
     throw new DesignMapError(`Unexpected gh issue create output (missing issue URL): ${rawOut}`, {
@@ -151,6 +156,7 @@ export function openIssue(
     repo,
     issue: issueNumber,
     url,
+    ...((milestone || milestoneCandidates) && { milestone: created?.milestone ?? milestone ?? null }),
     docSynced,
   };
 }

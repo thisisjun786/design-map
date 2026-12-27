@@ -59,6 +59,20 @@ test('English titles use the engine ID and slug, with card and CLI overrides, of
   assert.equal(log('query') + log('args'), '');
 });
 
+test('CLI defaults to English on legacy maps and honors an explicit Korean setting', t => {
+  const { map, item, cli, save } = fixture(t);
+  delete map.project.issue_language;
+  delete map.policy.require_milestone;
+  delete map.milestones;
+  delete item.milestone;
+  save();
+  assert.match(cli('--dry-run'), /^Title: feat\(core\): bootstrap-guard$/m);
+  map.project.issue_language = 'ko';
+  item.en_title = 'The English title';
+  save();
+  assert.match(cli('--dry-run'), /^Title: \[핵심 · P0\] 핵심 경계/m);
+});
+
 for (const [name, titles, expected] of [
   ['version', ['첫 출시', '0.0.1'], '0.0.1'],
   ['label', ['첫 출시'], '첫 출시'],
@@ -67,7 +81,9 @@ for (const [name, titles, expected] of [
 ]) {
   test('issue creation matches the target repository by ' + name, t => {
     const { root, cli, log } = fixture(t, titles);
-    cli();
+    const result = cli();
+    if (expected) assert.ok(result.includes('GitHub milestone: ' + expected));
+    else assert.match(result, /no matching open GitHub milestone/);
     assert.match(log('query'), /repos\/org\/target\/milestones\?state=open.*\n--paginate/);
     const args = log('args').split('\n');
     assert.deepEqual(args, ['issue', 'create', '--repo', 'org/target', '--title', 'feat(core): bootstrap-guard',
@@ -96,6 +112,7 @@ test('explicit GitHub mappings and flags take precedence without listing milesto
 test('standalone versions work, and a failed lookup never publishes an issue', t => {
   const { root, map, item, save, cli, log } = fixture(t, ['fail']);
   delete map.milestones;
+  delete map.policy.require_milestone;
   item.milestone = '0.0.1';
   save();
   assert.throws(() => cli(), /lookup failed/);

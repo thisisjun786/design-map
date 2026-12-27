@@ -43,6 +43,7 @@ docs/DESIGN-MAP.md      # optional generated human summary (--write-doc / --chec
 ## Release milestones
 
 New maps start with a `first-release` milestone and a starter card assigned to it.
+Their `policy.require_milestone` setting also prevents accidental removal of the release list.
 In an existing v2 map, add a top-level `milestones` array and assign **every** item a
 `milestone` equal to one of the unique IDs in that array. The array order is the display order.
 
@@ -58,7 +59,8 @@ In an existing v2 map, add a top-level `milestones` array and assign **every** i
 For example, set `"milestone": "first-release"` on a launch card. The viewer and generated document
 count only `verified` cards as complete. A release with no cards shows 0 / 0.
 The viewer lets you select a release and then narrow by status, dialogue, tier or engine.
-Live drafts use the same validation and display rules.
+Live drafts use the same validation and display rules. After the main map adopts milestones,
+the hub keeps older drafts on disk and shows the main map until a compatible draft is pushed.
 
 Maps without the array still work unchanged. They can optionally use a version such as
 `"milestone": "0.1.0-rc.1"` on individual cards. When adopting milestones, update any pinned
@@ -69,8 +71,10 @@ checker in the consuming repository and regenerate the document with `design-map
 Run `design-map issue open <id> --dry-run` to preview the title and brief offline.
 New maps set `project.issue_language` to `"en"`. The title comes from `--title`, then
 `items[].en_title`, then a generated title such as `feat(core): bootstrap-guard`.
-English mode rejects Hangul titles. Existing maps without a language setting and projects
-using `"ko"` keep the original engine, tier and card title by default. Briefs keep the card's language.
+The CLI defaults to English even for older maps and rejects Hangul titles in English mode.
+Set `"issue_language": "ko"` to keep the original engine, tier and card title.
+Existing JavaScript callers of `openIssue` keep the original fallback unless they pass
+`defaultIssueLanguage: 'en'`. Briefs keep the card's language.
 
 Use `--milestone` to specify a GitHub milestone for one issue, or set `github_milestone`
 on a release to map it by title. Otherwise the command checks open milestones in the target

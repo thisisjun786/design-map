@@ -150,6 +150,18 @@ async function open({ down = false, hub = true, sse = true, search = '?project=a
 }
 
 describe('live draft UI', () => {
+  it('explains why a saved pre-migration draft is inactive until republished', async () => {
+    const app = await open();
+    app.bundles.alpha.draft = bundleOf('alpha', '정식내용', { ...DRAFT, needsMilestones: true });
+    await app.notify();
+    assert.match(app.ids['draft-label'].textContent, /출시 시기/);
+    assert.equal(app.ids['draft-switch'].hidden, true);
+    app.bundles.alpha.draft = bundleOf('alpha', '새 초안', DRAFT);
+    await app.notify();
+    assert.equal(app.ids['draft-switch'].hidden, false);
+    assert.match(app.text(), /새 초안/);
+  });
+
   it('shows the draft by default and keeps view, tab, hash and scroll across live updates', async () => {
     const app = await open();
     assert.equal(app.sources[0].url, './api/events');

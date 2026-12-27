@@ -166,7 +166,7 @@ export function initDesignMap(
       workspace: chosenWorkspace,
       issue_language: 'en',
     },
-    policy: { ...DEFAULT_POLICY },
+    policy: { ...DEFAULT_POLICY, require_milestone: true },
     milestones: [{ id: 'first-release', label: '첫 출시' }],
     engines: [
       {
