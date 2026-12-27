@@ -54,7 +54,22 @@ function detectStarterLivePaths(repoDir, cargoMembers) {
   return [`${DESIGN_MAP_DIR}/POLICY.md`];
 }
 
-function buildPolicyMarkdown(projectName) {
+function buildPolicyMarkdown(projectName, workspace) {
+  const rustRules =
+    workspace === 'cargo'
+      ? `
+## Local Rust Build Rules (Fast Feedback)
+
+- Prefer \`cargo check\` over \`cargo build\` during iterative edits.
+- Scope tests to changed crates with \`cargo test -p <crate>\` (or \`cargo nextest run -p <crate>\`). Run full \`--workspace\` only once before opening a PR.
+- Use \`sccache\` when running parallel agent worktrees so dependency builds are shared.
+- Never bypass CI by adding \`#[ignore]\` or deleting tests.
+`
+      : '';
+  const rustSnippet =
+    workspace === 'cargo'
+      ? `\n- While iterating in Rust, use \`cargo check\` and \`cargo test -p <crate>\` (or \`cargo nextest\`); run full \`--workspace\` once before opening a PR.`
+      : '';
   return `# ${projectName} Documentation & Design Map Policy
 
 This repository treats \`.design-map/\` as the single source of truth for architectural intent, anti-shallow implementation gates, and decision history.
@@ -70,7 +85,7 @@ This repository treats \`.design-map/\` as the single source of truth for archit
 4. **Anti-shallow Pre-Code Gate:** Before coding any mapped item, run \`design-map brief <id> --agent\`, produce the 1:1 mapping table against \`live_paths\`, answer every \`not_enough\` failure mode, and write red \`(test)\` cases first.
 5. **Proof required for \`verified\`:** Never mark an item \`verified\` without \`proof: { commit, checked_at, evidence }\`.
 6. **Zero drift:** Every \`live_paths\` entry must exist in the repository. Cargo workspaces must cover every workspace member in \`engines[].live_paths\`.
-
+${rustRules}
 ## AGENTS.md Snippet
 
 Paste this block into your repository's \`AGENTS.md\`:
@@ -82,7 +97,7 @@ Paste this block into your repository's \`AGENTS.md\`:
 - Before implementing a mapped item, run \`design-map brief <id> --agent\` and satisfy its Pre-Code Gate.
 - Only edit paths listed under \`live_paths\`; never treat \`ignore_paths\` as a specification.
 - Before opening a PR, run \`design-map check --check-doc\` (and \`design-map build --write-doc\` if \`map.json\` changed).
-- Never mark an item \`verified\` without a real commit SHA, date, and verification evidence in \`proof\`.
+- Never mark an item \`verified\` without a real commit SHA, date, and verification evidence in \`proof\`.${rustSnippet}
 \`\`\`
 `;
 }
@@ -213,7 +228,7 @@ export function initDesignMap(
   const targets = [
     {
       rel: `${DESIGN_MAP_DIR}/POLICY.md`,
-      content: buildPolicyMarkdown(projectName),
+      content: buildPolicyMarkdown(projectName, chosenWorkspace),
     },
     {
       rel: `${DESIGN_MAP_DIR}/map.json`,
