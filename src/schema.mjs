@@ -133,6 +133,8 @@ export const ALLOWED_EVIDENCE_KEYS = new Set([
   'kind',
   'date',
   'finding',
+  'takeaway',
+  'avoid',
   'question',
   'limit',
   'url',

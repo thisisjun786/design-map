@@ -424,6 +424,139 @@ describe('design-map check', () => {
   });
 });
 
+describe('design-map evidence takeaway / avoid', () => {
+  const lessons = {
+    takeaway: '도구 배치를 모두 비운 뒤에만 턴을 닫는다.',
+    avoid: '취소된 호출을 조용히 버리지 않는다.',
+  };
+
+  function withRepo(patch, run) {
+    const root = createValidRepo();
+    try {
+      const evPath = join(root, '.design-map/evidence/ev-loop.json');
+      writeJson(evPath, { ...JSON.parse(readFileSync(evPath, 'utf8')), ...patch });
+      run(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // Runs the viewer's own brief/detail functions against a minimal element stub.
+  function loadViewer(bundle) {
+    const html = readFileSync(new URL('../src/ui.html', import.meta.url), 'utf8');
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+    assert.doesNotThrow(() => new vm.Script(script));
+    const constants = script.slice(script.indexOf('const STATUS = '), script.indexOf('const wide = '));
+    const functions = script.slice(
+      script.indexOf('function linkedDecisions('),
+      script.indexOf('function collectFeed('),
+    );
+    const context = vm.createContext({
+      bundle,
+      navigator: {},
+      icon: () => '',
+      num: String,
+      h: (tag, props, ...kids) => ({
+        tag,
+        props: props ?? {},
+        kids: kids.flat(Infinity).filter(Boolean),
+        addEventListener() {},
+      }),
+    });
+    return vm.runInContext(`${constants}\n${functions}\n({ buildBrief, itemDetail })`, context);
+  }
+
+  const textOf = (node) => (typeof node === 'string' ? node : node.kids.map(textOf).join('|'));
+
+  it('accepts valid values up to exactly 110 chars, together or alone', () => {
+    withRepo(lessons, (root) => assert.equal(checkDesignMap(root).evidence, 1));
+    withRepo({ takeaway: '가'.repeat(110) }, (root) => assert.equal(checkDesignMap(root).evidence, 1));
+    withRepo({ avoid: '가'.repeat(110) }, (root) => assert.equal(checkDesignMap(root).evidence, 1));
+  });
+
+  for (const key of ['takeaway', 'avoid']) {
+    it(`rejects overlong, private, empty, and non-string ${key}`, () => {
+      const privatePath = ['', 'U' + 'sers', 'alice', 'secret'].join('/');
+      const cases = [
+        ['가'.repeat(111), 'exceeds max length \\(111/110 chars\\)'],
+        [`See ${privatePath} notes`, 'contains forbidden private'],
+        ['  ', 'must not be empty'],
+        [7, 'must be a string'],
+      ];
+      for (const [value, message] of cases) {
+        withRepo({ [key]: value }, (root) =>
+          assert.throws(() => checkDesignMap(root), new RegExp(`evidence\\(ev-loop\\)\\.${key}: ${message}`)),
+        );
+      }
+    });
+  }
+
+  it('renders lessons and marks only gate decisions as [확인 필요], identically in CLI and viewer', () => {
+    withRepo(lessons, (root) => {
+      const brief = execFileSync(
+        process.execPath,
+        [BIN_PATH, 'brief', 'runtime/turn-drain', '--dir', root, '--agent'],
+        { encoding: 'utf8' },
+      );
+      assert.ok(brief.includes(`- **배울 점:** ${lessons.takeaway}`));
+      assert.ok(brief.includes(`- **피할 점:** ${lessons.avoid}`));
+      assert.ok(brief.includes('- **[확인 필요] [2026-04-03] 취소 대기 타임아웃 기준 확정 필요:** '));
+      assert.ok(brief.includes('- **취소 정책:** '));
+
+      const pillarBrief = renderBrief('boundaries/strict-check', { root, format: 'agent' });
+      assert.ok(pillarBrief.includes('- **[2026-04-02] 스펙 문서 대신 설계 지도 카드 사용:** '));
+      assert.doesNotMatch(pillarBrief, /확인 필요|배울 점|피할 점/);
+
+      buildSite(root, { outDir: 'site' });
+      const bundle = JSON.parse(readFileSync(join(root, 'site/bundle.json'), 'utf8'));
+      const { buildBrief } = loadViewer(bundle);
+      for (const format of ['agent', 'issue']) {
+        assert.equal(
+          buildBrief(bundle.items[0], format),
+          renderBrief('runtime/turn-drain', { root, format }),
+        );
+      }
+    });
+  });
+
+  it('groups viewer lessons by ref and hides the section when there are none', () => {
+    withRepo(lessons, (root) => {
+      buildSite(root, { outDir: 'site' });
+      const bundle = JSON.parse(readFileSync(join(root, 'site/bundle.json'), 'utf8'));
+      const { itemDetail } = loadViewer(bundle);
+      const item = bundle.items[0];
+      const [first] = item.evidence_details;
+      item.evidence_details = [
+        first,
+        { ...first, id: 'ev-other', ref: 'ref-other', takeaway: undefined, avoid: '다른 레퍼런스의 함정' },
+        { ...first, id: 'ev-same', takeaway: '같은 레퍼런스의 두 번째 교훈', avoid: undefined },
+        { ...first, id: 'ev-plain', ref: 'ref-plain', takeaway: undefined, avoid: undefined },
+      ];
+      const section = itemDetail(item.id).node.kids.find(
+        (n) => n.tag === 'section' && textOf(n).startsWith('레퍼런스에서 배운 점'),
+      );
+      assert.equal(
+        textOf(section),
+        [
+          '레퍼런스에서 배운 점',
+          'ref-runtime', '배울 점', lessons.takeaway, '피할 점', lessons.avoid,
+          '배울 점', '같은 레퍼런스의 두 번째 교훈',
+          'ref-other', '피할 점', '다른 레퍼런스의 함정',
+        ].join('|'),
+      );
+
+      item.evidence_details = [{ ...first, takeaway: undefined, avoid: undefined }];
+      assert.doesNotMatch(textOf(itemDetail(item.id).node), /레퍼런스에서 배운 점/);
+    });
+  });
+
+  it('keeps the viewer at two tabs with no search box', () => {
+    const html = readFileSync(new URL('../src/ui.html', import.meta.url), 'utf8');
+    assert.equal(html.match(/<a\b[^>]*\bdata-tab=/g)?.length, 2);
+    assert.doesNotMatch(html, /<input\b|type="search"/i);
+  });
+});
+
 describe('design-map brief', () => {
   it('renders list summary and anti-shallow --agent / --issue briefs with inlined evidence', () => {
     const root = createValidRepo();

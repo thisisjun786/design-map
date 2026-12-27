@@ -45,6 +45,8 @@ docs/DESIGN-MAP.md      # optional generated human summary (--write-doc / --chec
 - **Constitutional ADRs only (`adr_mode: "constitutional-only"`):** reserve ADRs for durable system boundaries, not feature specs.
 - **No long spec docs (`long_spec_docs: "forbidden"`):** keep design intent concise (`scene <= 140`, bullets `<= 110`, gaps `<= 160` chars).
 - **No shallow work:** every item declares `must_keep`, `not_enough` failure criteria, and verifiable `done_when` (`(test)` or `(check)`).
+- **Reference lessons stay short:** evidence files may add optional `takeaway` (what to adopt) and `avoid` (what not to copy), each `<= 110` chars. Briefs render them as `배울 점` / `피할 점`, and the viewer groups them by `ref`.
+- **Open gates are not decisions:** linked `gate` entries are prefixed with `[확인 필요]` in briefs.
 - **No fake `verified`:** `status: "verified"` requires `proof: { commit, checked_at, evidence }`.
 - **No silent drift:** every `live_paths` entry must exist on disk; `workspace: "cargo"` enforces that every root `Cargo.toml` `[workspace]` member is covered by `engines[].live_paths`.
 

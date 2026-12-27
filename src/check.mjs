@@ -232,6 +232,8 @@ export function checkDesignMap(
       errors.push(`${label}.date: must be YYYY-MM-DD`);
     }
     checkText(ev.finding, 400, `${label}.finding`, errors);
+    if (ev.takeaway !== undefined) checkText(ev.takeaway, 110, `${label}.takeaway`, errors);
+    if (ev.avoid !== undefined) checkText(ev.avoid, 110, `${label}.avoid`, errors);
     if (ev.question !== undefined) checkText(ev.question, 240, `${label}.question`, errors);
     if (ev.limit !== undefined) checkText(ev.limit, 240, `${label}.limit`, errors);
     if (ev.url !== undefined) {

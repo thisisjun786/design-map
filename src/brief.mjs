@@ -53,7 +53,7 @@ export function formatBrief(item, { engine, evidenceMap = new Map(), decisionsEn
   if (linked.length) {
     lines.push('', '## 연결된 설계 결정', '');
     for (const d of linked) {
-      const prefix = d.date ? `[${d.date}] ` : '';
+      const prefix = `${d.kind === 'gate' ? '[확인 필요] ' : ''}${d.date ? `[${d.date}] ` : ''}`;
       lines.push(`- **${prefix}${d.name}:** ${d.line}`);
     }
   }
@@ -75,6 +75,8 @@ export function formatBrief(item, { engine, evidenceMap = new Map(), decisionsEn
       }
       lines.push(`### \`${eid}\` (${ev.ref} · ${ev.kind} · ${ev.date})`);
       lines.push(`- **확인된 동작:** ${ev.finding}`);
+      if (ev.takeaway) lines.push(`- **배울 점:** ${ev.takeaway}`);
+      if (ev.avoid) lines.push(`- **피할 점:** ${ev.avoid}`);
       if (ev.question) lines.push(`- **주의 질문:** ${ev.question}`);
       if (ev.limit) lines.push(`- **한계:** ${ev.limit}`);
       if (ev.url) lines.push(`- **원본 코드:** ${ev.url}`);
