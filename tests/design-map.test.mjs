@@ -520,6 +520,24 @@ describe('design-map evidence takeaway / avoid', () => {
     });
   });
 
+  it('keeps copyable milestone briefs identical to the CLI for declared and standalone releases', () => {
+    withRepo({}, root => {
+      const path = join(root, '.design-map/map.json');
+      const map = JSON.parse(readFileSync(path, 'utf8'));
+      for (const declarations of [undefined, [{ id: 'launch', label: '첫 출시', version: '0.0.1', note: '공개 전' }]]) {
+        map.milestones = declarations;
+        for (const item of map.items) item.milestone = declarations ? 'launch' : '0.0.1';
+        writeJson(path, map);
+        buildSite(root, { outDir: 'site' });
+        const bundle = JSON.parse(readFileSync(join(root, 'site/bundle.json'), 'utf8'));
+        const { buildBrief } = loadViewer(bundle);
+        for (const format of ['agent', 'issue']) {
+          assert.equal(buildBrief(bundle.items[0], format), renderBrief(map.items[0].id, { root, format }));
+        }
+      }
+    });
+  });
+
   it('groups viewer lessons by ref and hides the section when there are none', () => {
     withRepo(lessons, (root) => {
       buildSite(root, { outDir: 'site' });
@@ -846,7 +864,8 @@ describe('design-map build & CLI', () => {
         [BIN_PATH, 'issue', 'open', 'core/bootstrap-guard', '--dir', root, '--dry-run'],
         { encoding: 'utf8' },
       );
-      assert.match(dryIssueOut, /Title: \[Core · P0\]/);
+      assert.match(dryIssueOut, /Title: feat\(core\): bootstrap-guard/);
+      assert.match(dryIssueOut, /마일스톤.*first-release/);
 
       execFileSync(
         process.execPath,

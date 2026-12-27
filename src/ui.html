@@ -91,7 +91,9 @@ svg{display:block;flex:none}
 .chip:hover{background:var(--hover);color:var(--label)}
 .chip.on{background:var(--soft);border-color:var(--ring);color:var(--flat-ink)}
 .chip .num{font-size:var(--t-meta)}
-.chip.ms{flex-wrap:wrap;gap:0 8px;max-width:100%;height:auto;min-height:34px;padding:5px 13px;border-radius:17px;line-height:1.4}
+.milestone-filter{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(148px,100%),1fr))}
+.chip.ms{flex-direction:column;align-items:flex-start;gap:3px;height:auto;padding:9px 12px;border-radius:12px;line-height:1.4}
+.chip.ms.on .num{color:var(--flat-ink)}
 .pill.ms{max-width:100%;padding:1px 7px;border:1px solid var(--separator);color:var(--label-2);white-space:normal}
 .row .text .pill.ms{margin-top:6px}
 
@@ -166,6 +168,12 @@ button.icon{display:none;padding:0;border:0;background:none;cursor:pointer}
  .side .brand{padding-block:6px}
  .open .side{display:flex;position:fixed;inset:0;z-index:3;background:var(--sidebar)}
  .open .window{visibility:hidden}
+}
+@media(max-width:600px){
+ .row:has(.ms){flex-wrap:wrap;gap:6px}
+ .row:has(.ms) .text{flex-basis:calc(100% - 26px)}
+ .row:has(.ms)>.pill:first-of-type{margin-left:26px}
+ .row:has(.ms)>svg:last-child{margin-left:auto}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head>
@@ -304,7 +312,7 @@ function buildBrief(item, mode) {
     `- **대담 상태:** ${DIALOGUE[dialogue]?.label ?? dialogue} (\`${dialogue}\`)`,
     `- **코드 상태:** ${STATUS[item.status]?.label ?? item.status} (\`${item.status}\`)`,
     `- **우선순위:** ${TIERS[item.tier] ?? item.tier}`,
-    ...(ms ? [`- **마일스톤:** ${milestoneName(ms)} (\`${ms.id}\`)${ms.note ? ` — ${ms.note}` : ''}`] : []),
+    ...(ms ? [`- **마일스톤:** ${milestoneName(ms)}${ms.id === ms.label ? '' : ` (\`${ms.id}\`)`}${ms.note ? ` — ${ms.note}` : ''}`] : []),
     `- **대상 저장소:** \`${item.target_repo}\``,
     `- **관련 ADR:** ${item.adrs?.length ? item.adrs.map(n => 'ADR ' + n).join(', ') : '-'}`,
     `- **외부 레퍼런스:** ${item.refs?.length ? item.refs.join(', ') : '-'}`,
@@ -406,7 +414,7 @@ function milestoneBar(milestone, plain) {
   };
   return [
     head('마일스톤별 진행'),
-    h('div', { class: 'chips', role: 'group', 'aria-label': '마일스톤 필터' },
+    h('div', { class: 'chips milestone-filter', role: 'group', 'aria-label': '마일스톤 필터' },
       chip(undefined, '전체', bundle.items),
       milestones().map(m => chip(m, milestoneName(m), bundle.items.filter(item => item.milestone === m.id)))),
     milestone?.note && h('p', { class: 'engine-meta' }, milestone.note),
@@ -620,17 +628,18 @@ function draw() {
 
   const here = target => r.nav === target && 'page';
   if (r.tab === 'map') {
-    const { engines, items } = bundle;
+    const { engines } = bundle;
+    const items = r.milestone ? bundle.items.filter(item => item.milestone === r.milestone.id) : bundle.items;
     const engLinks = grp => engines.filter(e => e.group === grp).map(e => {
       const groupItems = items.filter(item => item.engine === e.id);
       const warn = groupItems.some(item => item.status === 'shallow');
       const href = '#e' + e.id;
-      return h('a', { href, class: warn && 'warn', 'aria-current': here(href) }, icon(warn ? 'alert' : 'layers'), h('span', {}, e.name), num(groupItems.length));
+      return h('a', { href: withMilestone(href, r.milestone), class: warn && 'warn', 'aria-current': here(href) }, icon(warn ? 'alert' : 'layers'), h('span', {}, e.name), num(groupItems.length));
     });
     const modules = engLinks('module');
     const pillars = engLinks('pillar');
     $('nav').replaceChildren(
-      h('a', { href: '#', 'aria-current': here('') }, icon('house'), h('span', {}, '전체 설계 지도'), num(items.length)),
+      h('a', { href: '#', 'aria-current': here('') }, icon('house'), h('span', {}, '전체 설계 지도'), num(bundle.items.length)),
       ...(modules.length ? [h('p', { class: 'group' }, '모듈'), ...modules] : []),
       ...(pillars.length ? [h('p', { class: 'group' }, '횡단 개념 · 원칙'), ...pillars] : []),
     );
@@ -761,7 +770,7 @@ async function loadData() {
       engines: map.engines ?? [],
       items: map.items ?? [],
       decisions: dec.entries ?? [],
-      milestones: map.milestones,
+      milestones: map.milestones ?? Array.from(new Set((map.items ?? []).map(item => item.milestone).filter(Boolean)), id => ({ id, label: id })),
     },
   };
 }

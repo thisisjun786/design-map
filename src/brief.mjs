@@ -14,9 +14,12 @@ import {
 export function formatBrief(item, { engine, milestones = [], evidenceMap = new Map(), decisionsEntries = [], format = 'issue' }) {
   const engineName = engine?.name ?? item.engine;
   const milestone = milestones.find(m => m.id === item.milestone);
-  const release = milestone
-    ? `${milestoneLabel(milestone)} (\`${milestone.id}\`)${milestone.note ? ` — ${milestone.note}` : ''}`
-    : item.milestone;
+  let release = item.milestone;
+  if (milestone) {
+    release = milestoneLabel(milestone);
+    if (milestone.id !== milestone.label) release += ` (\`${milestone.id}\`)`;
+    if (milestone.note) release += ` — ${milestone.note}`;
+  }
   const linked = collectLinkedDecisions(item, decisionsEntries);
   const dialogue = effectiveDialogue(item, decisionsEntries);
 

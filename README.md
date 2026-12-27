@@ -40,6 +40,43 @@ docs/DESIGN-MAP.md      # optional generated human summary (--write-doc / --chec
   design-map.yml        # CI gate running design-map check
 ```
 
+## Release milestones
+
+New maps start with a `first-release` milestone and a starter card assigned to it.
+In an existing v2 map, add a top-level `milestones` array and assign **every** item a
+`milestone` equal to one of the unique IDs in that array. The array order is the display order.
+
+```json
+[
+  { "id": "first-release", "version": "0.0.1", "label": "첫 출시", "github_milestone": "Release 0.0.1" },
+  { "id": "next", "version": "0.1.0", "label": "다음" },
+  { "id": "later", "label": "후속", "note": "일정 미정" },
+  { "id": "rolling", "label": "상시" }
+]
+```
+
+For example, set `"milestone": "first-release"` on a launch card. The viewer and generated document
+count only `verified` cards as complete. A release with no cards shows 0 / 0.
+The viewer lets you select a release and then narrow by status, dialogue, tier or engine.
+Live drafts use the same validation and display rules.
+
+Maps without the array still work unchanged. They can optionally use a version such as
+`"milestone": "0.1.0-rc.1"` on individual cards. When adopting milestones, update any pinned
+checker in the consuming repository and regenerate the document with `design-map build --write-doc`.
+
+## GitHub issues
+
+Run `design-map issue open <id> --dry-run` to preview the title and brief offline.
+New maps set `project.issue_language` to `"en"`. The title comes from `--title`, then
+`items[].en_title`, then a generated title such as `feat(core): bootstrap-guard`.
+English mode rejects Hangul titles. Existing maps without a language setting and projects
+using `"ko"` keep the original engine, tier and card title by default. Briefs keep the card's language.
+
+Use `--milestone` to specify a GitHub milestone for one issue, or set `github_milestone`
+on a release to map it by title. Otherwise the command checks open milestones in the target
+repository for an exact match by version, label, then ID. An unmatched card keeps the
+release in the issue body. A failed lookup stops publication. Existing issue links are reused.
+
 ## Documentation Policy Rules
 
 - **Constitutional ADRs only (`adr_mode: "constitutional-only"`):** reserve ADRs for durable system boundaries, not feature specs.
@@ -155,12 +192,12 @@ jobs:
   lint-workflows:
     permissions:
       contents: read
-    uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@85646c7a32cbefc06e707ea526518eac00bb88b3 # v0.1.0
+    uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@a5b4d6192d34bc99f97092aaf49ed9e5d6405fce # v0.1.0
 
   design-map:
     permissions:
       contents: read
-    uses: thisisjun786/design-map/.github/workflows/reusable-design-map.yml@85646c7a32cbefc06e707ea526518eac00bb88b3 # v0.1.0
+    uses: thisisjun786/design-map/.github/workflows/reusable-design-map.yml@a5b4d6192d34bc99f97092aaf49ed9e5d6405fce # v0.1.0
     with:
       check_doc: true
 
@@ -168,7 +205,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: thisisjun786/design-map/.github/workflows/reusable-verify-card.yml@85646c7a32cbefc06e707ea526518eac00bb88b3 # v0.1.0
+    uses: thisisjun786/design-map/.github/workflows/reusable-verify-card.yml@a5b4d6192d34bc99f97092aaf49ed9e5d6405fce # v0.1.0
     with:
       design_map_check: true
       check_doc: true
@@ -188,7 +225,7 @@ jobs:
 design-map init    [--dir <path>] [--name <name>] [--repo <owner/repo>] [--workspace cargo|npm|none] [--force]
 design-map check   [--dir <path>] [--check-doc] [--doc <path>]
 design-map brief   [id] [--dir <path>] [--list] [--agent | --issue]
-design-map issue   open <id> [--dir <path>] [--dry-run] [--doc <path>]
+design-map issue   open <id> [--dir <path>] [--dry-run] [--doc <path>] [--title <title>] [--milestone <title>]
 design-map build   [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
 design-map project add <repo-dir> [--data <dir>] [--id <id>] [--name <name>]
 design-map project list [--data <dir>]

@@ -111,7 +111,7 @@ function checkMilestones(milestones, errors) {
     return ids;
   }
   for (const [index, entry] of milestones.entries()) {
-    const path = 'map.json.milestones[' + index + ']';
+    const path = `map.json.milestones[${index}]`;
     if (!isPlainObject(entry)) {
       errors.push(path + ': must be an object');
       continue;
@@ -126,7 +126,12 @@ function checkMilestones(milestones, errors) {
     checkText(entry.label, 80, path + '.label', errors);
     if (entry.version !== undefined) checkText(entry.version, 80, path + '.version', errors);
     if (entry.note !== undefined) checkText(entry.note, 400, path + '.note', errors);
-    if (entry.github_milestone !== undefined) checkText(entry.github_milestone, 256, path + '.github_milestone', errors);
+    if (entry.github_milestone !== undefined) {
+      checkText(entry.github_milestone, 256, `${path}.github_milestone`, errors);
+      if (typeof entry.github_milestone === 'string' && /[\r\n]/.test(entry.github_milestone)) {
+        errors.push(`${path}.github_milestone: expected a single title`);
+      }
+    }
   }
   return ids;
 }
@@ -339,9 +344,9 @@ export function checkLoadedDesignMap(
       } else if (item.milestone !== undefined) {
         const field = label + '.milestone';
         checkText(item.milestone, 80, field, errors);
-        if (milestoneIds) {
-          if (!milestoneIds.has(item.milestone)) errors.push(field + ': unknown milestone ID');
-        } else if (typeof item.milestone === 'string' && !VERSION_RE.test(item.milestone)) {
+        if (milestoneIds && !milestoneIds.has(item.milestone)) {
+          errors.push(`${field}: unknown milestone ID`);
+        } else if (!milestoneIds && typeof item.milestone === 'string' && !VERSION_RE.test(item.milestone)) {
           errors.push(field + ': expected a version such as 0.0.1 or a declared milestone ID');
         }
       }
