@@ -1,0 +1,150 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { initDesignMap } from '../src/init.mjs';
+import { checkDesignMap } from '../src/check.mjs';
+import { listSummary, renderBrief } from '../src/brief.mjs';
+import { buildSite } from '../src/build.mjs';
+
+const PKG_PATH = fileURLToPath(new URL('../package.json', import.meta.url));
+const PKG = JSON.parse(readFileSync(PKG_PATH, 'utf8'));
+
+const HELP_TEXT = `design-map v${PKG.version} — Strict normalized Design Map, anti-shallow brief compiler & 2-tab viewer
+
+Usage:
+  design-map <command> [options]
+
+Commands:
+  init   [--dir <path>] [--name <name>] [--repo <owner/repo>] [--workspace cargo|npm|none] [--force]
+         Scaffold .design-map/ (map.json, decisions.json, POLICY.md) and GitHub Actions workflow.
+
+  check  [--dir <path>] [--check-doc] [--doc <path>]
+         Validate schema, length caps, grounding, verified proof gate, and repo drift.
+
+  brief  [id] [--dir <path>] [--list] [--agent | --issue]
+         Print item summary (--list) or anti-shallow Markdown brief for an agent or GitHub issue.
+
+  build  [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
+         Build static 2-tab web viewer (index.html + bundle.json) and optional docs/DESIGN-MAP.md.
+
+Global Options:
+  -h, --help      Show this help message
+  -v, --version   Show version
+`;
+
+function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  const VALUE_FLAGS = new Set(['dir', 'name', 'repo', 'workspace', 'out', 'doc']);
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      flags.help = true;
+    } else if (arg === '-v' || arg === '--version') {
+      flags.version = true;
+    } else if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = arg.slice(2, eqIdx);
+        flags[key] = arg.slice(eqIdx + 1);
+      } else {
+        const key = arg.slice(2);
+        if (VALUE_FLAGS.has(key)) {
+          const next = argv[i + 1];
+          if (!next || next.startsWith('-')) {
+            throw new Error(`Option --${key} requires a value`);
+          }
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { positional, flags };
+}
+
+function main() {
+  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const cmd = positional[0];
+
+  if (flags.version) {
+    console.log(PKG.version);
+    return;
+  }
+  if (!cmd || cmd === 'help' || flags.help) {
+    console.log(HELP_TEXT.trimEnd());
+    return;
+  }
+
+  const dir = flags.dir ?? process.cwd();
+
+  switch (cmd) {
+    case 'init': {
+      const result = initDesignMap(dir, {
+        name: flags.name,
+        repo: flags.repo,
+        workspace: flags.workspace,
+        force: Boolean(flags.force),
+      });
+      console.log(`Initialized .design-map/ for "${result.projectId}" (workspace: ${result.workspace})`);
+      if (result.created.length) console.log(`  created: ${result.created.join(', ')}`);
+      if (result.overwritten.length) console.log(`  overwritten: ${result.overwritten.join(', ')}`);
+      if (result.skipped.length) console.log(`  skipped (already exists): ${result.skipped.join(', ')}`);
+      console.log('  next: paste the AGENTS.md snippet from .design-map/POLICY.md and run `design-map check`');
+      return;
+    }
+    case 'check': {
+      const summary = checkDesignMap(dir, {
+        checkDoc: Boolean(flags['check-doc']),
+        docPath: flags.doc ?? 'docs/DESIGN-MAP.md',
+      });
+      const parts = [
+        `[${summary.project}] OK`,
+        `modules ${summary.engines}`,
+        `mechanisms ${summary.mechanisms}`,
+        `pillars ${summary.pillars}`,
+        `evidence ${summary.evidence}`,
+        `decisions ${summary.decisions}`,
+      ];
+      if (summary.workspaceMembers > 0) parts.push(`cargo crates ${summary.workspaceMembers}`);
+      if (summary.docChecked) parts.push('doc synced');
+      console.log(parts.join(' · '));
+      return;
+    }
+    case 'brief': {
+      const itemId = positional[1];
+      if (flags.list || !itemId) {
+        console.log(listSummary(dir));
+        return;
+      }
+      const format = flags.agent ? 'agent' : 'issue';
+      console.log(renderBrief(itemId, { root: dir, format }));
+      return;
+    }
+    case 'build': {
+      checkDesignMap(dir, { checkDoc: false });
+      const result = buildSite(dir, {
+        outDir: flags.out,
+        writeDoc: Boolean(flags['write-doc']),
+        docPath: flags.doc ?? 'docs/DESIGN-MAP.md',
+      });
+      console.log(`Built viewer (${result.itemCount} items · ${result.decisionCount} decisions) -> ${result.outDir}`);
+      if (result.docWritten) console.log(`Generated doc -> ${result.docPath}`);
+      return;
+    }
+    default:
+      throw new Error(`Unknown command "${cmd}". Run \`design-map --help\` for usage.`);
+  }
+}
+
+try {
+  main();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}

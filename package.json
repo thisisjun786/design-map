@@ -1,0 +1,23 @@
+{
+  "name": "design-map",
+  "version": "0.1.0",
+  "description": "Strict normalized Design Map, anti-shallow agent brief compiler, and 2-tab human viewer.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "design-map": "./bin/design-map.mjs"
+  },
+  "exports": {
+    ".": "./src/schema.mjs",
+    "./schema": "./src/schema.mjs",
+    "./check": "./src/check.mjs",
+    "./brief": "./src/brief.mjs",
+    "./build": "./src/build.mjs",
+    "./init": "./src/init.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

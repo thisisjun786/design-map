@@ -1,0 +1,515 @@
+import { strict as assert } from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+import { initDesignMap } from '../src/init.mjs';
+import { checkDesignMap } from '../src/check.mjs';
+import { listSummary, renderBrief } from '../src/brief.mjs';
+import { buildSite } from '../src/build.mjs';
+import { DEFAULT_POLICY, DesignMapError } from '../src/schema.mjs';
+
+const BIN_PATH = fileURLToPath(new URL('../bin/design-map.mjs', import.meta.url));
+
+function makeTempRepo(prefix = 'design-map-test-') {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function writeJson(filePath, data) {
+  mkdirSync(resolve(filePath, '..'), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+function createValidRepo({ workspace = 'none' } = {}) {
+  const root = makeTempRepo();
+  mkdirSync(join(root, 'crates/runtime/src'), { recursive: true });
+  writeFileSync(join(root, 'crates/runtime/src/lib.rs'), 'pub fn run() {}\n', 'utf8');
+  writeFileSync(join(root, 'crates/runtime/Cargo.toml'), '[package]\nname = "runtime"\n', 'utf8');
+
+  if (workspace === 'cargo') {
+    writeFileSync(
+      join(root, 'Cargo.toml'),
+      '[workspace]\nmembers = [\n  "crates/runtime",\n]\n',
+      'utf8',
+    );
+  }
+
+  writeJson(join(root, '.design-map/evidence/ev-loop.json'), {
+    ref: 'ref-runtime',
+    kind: 'code-audit',
+    date: '2026-04-01',
+    finding: 'Turn loop drains pending tool calls before finalizing assistant output.',
+    question: 'How does cancellation abort an in-flight tool batch?',
+    limit: 'Does not cover cross-node retries.',
+    url: 'https://example.org/ref-runtime/blob/main/src/loop.rs',
+  });
+
+  writeJson(join(root, '.design-map/map.json'), {
+    version: 2,
+    project: {
+      id: 'demo-app',
+      name: 'Demo App',
+      repo: 'org/demo-app',
+      workspace,
+    },
+    policy: { ...DEFAULT_POLICY },
+    engines: [
+      {
+        id: 'runtime',
+        group: 'module',
+        name: 'Runtime',
+        alias: '실행 엔진',
+        role: 'Executes agent turns and drains tool calls deterministically.',
+        live_paths: ['crates/runtime'],
+        ignore_paths: ['legacy/runtime'],
+      },
+      {
+        id: 'boundaries',
+        group: 'pillar',
+        name: 'Boundaries',
+        alias: '경계 원칙',
+        role: 'Keeps core boundaries explicit and testable.',
+        live_paths: [],
+        ignore_paths: [],
+      },
+    ],
+    items: [
+      {
+        id: 'runtime/turn-drain',
+        kind: 'mechanism',
+        tier: 'P0',
+        engine: 'runtime',
+        title: '도구 호출 완료 후 턴 종료',
+        refs: ['ref-runtime'],
+        adrs: ['0001'],
+        status: 'shallow',
+        scene: '도구 실행이 끝날 때까지 응답을 조기 종료하지 않고 상태를 일관되게 유지한다.',
+        must_keep: [
+          '진행 중인 도구 배치가 모두 완료된 뒤 최종 응답을 기록한다',
+          '취소 신호가 오면 부분 결과를 명시적 중단 상태로 기록한다',
+        ],
+        not_enough: [
+          '단일 도구 호출만 통과시키고 배치 드레인을 생략',
+          '취소 경로를 테스트 없이 예외 삼킴으로 처리',
+        ],
+        current_gap: '배치 중간 취소 시 미완료 도구 상태가 고아 레코드로 남는다.',
+        evidence: ['ev-loop'],
+        decision_lines: [
+          {
+            name: '취소 정책',
+            line: '취소된 도구 호출은 실패가 아닌 cancelled 상태로 기록한다.',
+          },
+        ],
+        target_repo: 'org/demo-app',
+        live_paths: ['crates/runtime/src/lib.rs'],
+        ignore_paths: ['legacy/runtime'],
+        done_when: [
+          '배치 도구 완료 전 조기 종료를 차단한다 (test)',
+          '중간 취소 시 cancelled 레코드가 남는다 (test)',
+        ],
+        issues: [42],
+      },
+      {
+        id: 'boundaries/strict-check',
+        kind: 'pillar',
+        tier: 'P1',
+        engine: 'boundaries',
+        title: '경계 검증 게이트',
+        refs: [],
+        adrs: ['0002'],
+        status: 'verified',
+        scene: '모든 외부 입력을 경계에서 파싱해 내부 로직의 방어 분기를 제거한다.',
+        must_keep: [
+          '외부 입력 파싱은 경계 모듈 한 곳에서 수행한다',
+          '검증 실패 시 구체적 필드 경로를 반환한다',
+        ],
+        not_enough: [
+          '내부 함수마다 중복 null 체크를 흩뿌림',
+          '검증 오류를 일반 문자열 하나로 뭉개서 반환',
+        ],
+        evidence: [],
+        target_repo: 'org/demo-app',
+        live_paths: ['crates/runtime'],
+        ignore_paths: [],
+        done_when: [
+          '잘못된 경계 입력이 구체적 코드와 함께 거부된다 (test)',
+          '경계 외 중복 파싱이 없음을 정적 검사로 확인한다 (check)',
+        ],
+        issues: [],
+        proof: {
+          commit: '1a2b3c4d',
+          checked_at: '2026-04-02',
+          evidence: 'cargo test --workspace passed (42/42)',
+        },
+      },
+    ],
+  });
+
+  writeJson(join(root, '.design-map/decisions.json'), {
+    version: 1,
+    entries: [
+      {
+        id: 'gate-cancel-timeout',
+        kind: 'gate',
+        date: '2026-04-03',
+        title: '취소 대기 타임아웃 기준 확정 필요',
+        now: '도구 강제 중단 전 유예 시간을 5초로 둘지 15초로 둘지 결정해야 한다.',
+        item_ids: ['runtime/turn-drain'],
+      },
+      {
+        id: 'changed-policy-docs',
+        kind: 'changed',
+        date: '2026-04-02',
+        title: '스펙 문서 대신 설계 지도 카드 사용',
+        now: '모든 메커니즘 의도는 .design-map/map.json 카드로만 유지한다.',
+        was: '기능마다 docs/specs/*.md 장문 문서를 작성했다.',
+        item_ids: ['boundaries/strict-check'],
+      },
+    ],
+  });
+
+  return root;
+}
+
+describe('design-map init', () => {
+  it('scaffolds valid .design-map + workflow and is idempotent on repeat runs', () => {
+    const root = makeTempRepo();
+    try {
+      mkdirSync(join(root, 'src'), { recursive: true });
+      writeFileSync(join(root, 'src/index.mjs'), 'export const ok = true;\n', 'utf8');
+
+      const first = initDesignMap(root, { name: 'Sample Repo', repo: 'org/sample-repo' });
+      assert.equal(first.created.length, 4);
+      assert.equal(first.skipped.length, 0);
+      assert.ok(existsSync(join(root, '.design-map/map.json')));
+      assert.ok(existsSync(join(root, '.design-map/decisions.json')));
+      assert.ok(existsSync(join(root, '.design-map/POLICY.md')));
+      assert.ok(existsSync(join(root, '.github/workflows/design-map.yml')));
+
+      // Scaffolded repo passes check immediately
+      const checkRes = checkDesignMap(root);
+      assert.equal(checkRes.project, 'Sample Repo');
+      assert.equal(checkRes.mechanisms, 1);
+
+      // Edit a file and verify second run does not overwrite it
+      const policyPath = join(root, '.design-map/POLICY.md');
+      writeFileSync(policyPath, '# Custom Policy\n', 'utf8');
+
+      const second = initDesignMap(root, { name: 'Sample Repo', repo: 'org/sample-repo' });
+      assert.equal(second.created.length, 0);
+      assert.equal(second.skipped.length, 4);
+      assert.equal(readFileSync(policyPath, 'utf8'), '# Custom Policy\n');
+
+      // --force overwrites existing files
+      const forced = initDesignMap(root, {
+        name: 'Sample Repo',
+        repo: 'org/sample-repo',
+        force: true,
+      });
+      assert.equal(forced.overwritten.length, 4);
+      assert.match(readFileSync(policyPath, 'utf8'), /AGENTS\.md Snippet/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-detects Cargo workspace members during init so check passes immediately', () => {
+    const root = makeTempRepo();
+    try {
+      mkdirSync(join(root, 'crates/alpha'), { recursive: true });
+      mkdirSync(join(root, 'crates/beta'), { recursive: true });
+      writeFileSync(join(root, 'crates/alpha/Cargo.toml'), '[package]\nname = "alpha"\n', 'utf8');
+      writeFileSync(join(root, 'crates/beta/Cargo.toml'), '[package]\nname = "beta"\n', 'utf8');
+      writeFileSync(
+        join(root, 'Cargo.toml'),
+        '[workspace]\nmembers = ["crates/alpha", "crates/beta"]\n',
+        'utf8',
+      );
+
+      const res = initDesignMap(root, { name: 'Cargo Demo', repo: 'org/cargo-demo' });
+      assert.equal(res.workspace, 'cargo');
+
+      const checked = checkDesignMap(root);
+      assert.equal(checked.workspaceMembers, 2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('design-map check', () => {
+  it('passes on a valid project with evidence, decisions, and verified proof', () => {
+    const root = createValidRepo();
+    try {
+      const result = checkDesignMap(root);
+      assert.equal(result.project, 'Demo App');
+      assert.equal(result.engines, 1);
+      assert.equal(result.mechanisms, 1);
+      assert.equal(result.pillars, 1);
+      assert.equal(result.evidence, 1);
+      assert.equal(result.decisions, 2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on fake verified status without proof', () => {
+    const root = createValidRepo();
+    try {
+      const mapPath = join(root, '.design-map/map.json');
+      const map = JSON.parse(readFileSync(mapPath, 'utf8'));
+      map.items[0].status = 'verified';
+      delete map.items[0].proof;
+      writeJson(mapPath, map);
+
+      assert.throws(
+        () => checkDesignMap(root),
+        (err) => {
+          assert.ok(err instanceof DesignMapError);
+          assert.equal(err.code, 'VALIDATION_FAILED');
+          assert.match(err.message, /verified status requires proof/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on length overflow in scene, bullets, and current_gap', () => {
+    const root = createValidRepo();
+    try {
+      const mapPath = join(root, '.design-map/map.json');
+      const map = JSON.parse(readFileSync(mapPath, 'utf8'));
+      map.items[0].scene = '가'.repeat(141);
+      map.items[0].must_keep[0] = '나'.repeat(111);
+      map.items[0].current_gap = '다'.repeat(161);
+      writeJson(mapPath, map);
+
+      assert.throws(
+        () => checkDesignMap(root),
+        (err) => {
+          assert.ok(err instanceof DesignMapError);
+          assert.match(err.message, /scene: exceeds max length \(141\/140 chars\)/);
+          assert.match(err.message, /must_keep: exceeds max length \(111\/110 chars\)/);
+          assert.match(err.message, /current_gap: exceeds max length \(161\/160 chars\)/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on missing live_paths drift', () => {
+    const root = createValidRepo();
+    try {
+      const mapPath = join(root, '.design-map/map.json');
+      const map = JSON.parse(readFileSync(mapPath, 'utf8'));
+      map.items[0].live_paths = ['crates/runtime/src/does-not-exist.rs'];
+      writeJson(mapPath, map);
+
+      assert.throws(
+        () => checkDesignMap(root),
+        (err) => {
+          assert.ok(err instanceof DesignMapError);
+          assert.match(err.message, /live path does not exist in repo/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on uncovered Cargo workspace crate drift and passes when covered', () => {
+    const root = createValidRepo({ workspace: 'cargo' });
+    try {
+      // Passes initially when crates/runtime is covered
+      const ok = checkDesignMap(root);
+      assert.equal(ok.workspaceMembers, 1);
+
+      // Add a new Cargo workspace member without mapping it in engines[].live_paths
+      mkdirSync(join(root, 'crates/storage/src'), { recursive: true });
+      writeFileSync(join(root, 'crates/storage/Cargo.toml'), '[package]\nname = "storage"\n', 'utf8');
+      writeFileSync(
+        join(root, 'Cargo.toml'),
+        '[workspace]\nmembers = [\n  "crates/*", # glob member\n]\n',
+        'utf8',
+      );
+
+      assert.throws(
+        () => checkDesignMap(root),
+        (err) => {
+          assert.ok(err instanceof DesignMapError);
+          assert.match(err.message, /uncovered crate "crates\/storage"/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on stale generated docs/DESIGN-MAP.md and passes after build --write-doc', () => {
+    const root = createValidRepo();
+    try {
+      // Missing doc fails --check-doc
+      assert.throws(
+        () => checkDesignMap(root, { checkDoc: true }),
+        (err) => {
+          assert.match(err.message, /doc drift: missing docs\/DESIGN-MAP\.md/);
+          return true;
+        },
+      );
+
+      // Build with --write-doc syncs doc
+      buildSite(root, { outDir: 'dist', writeDoc: true });
+      const synced = checkDesignMap(root, { checkDoc: true });
+      assert.equal(synced.docChecked, true);
+
+      // Mutating docs/DESIGN-MAP.md makes --check-doc fail
+      const docPath = join(root, 'docs/DESIGN-MAP.md');
+      writeFileSync(docPath, `${readFileSync(docPath, 'utf8')}\nstale edit\n`, 'utf8');
+
+      assert.throws(
+        () => checkDesignMap(root, { checkDoc: true }),
+        (err) => {
+          assert.match(err.message, /doc drift: docs\/DESIGN-MAP\.md is out of date/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects private paths and personal emails in content', () => {
+    const root = createValidRepo();
+    try {
+      const mapPath = join(root, '.design-map/map.json');
+      const map = JSON.parse(readFileSync(mapPath, 'utf8'));
+      const privatePath = ['', 'U' + 'sers', 'alice', 'secret'].join('/');
+      map.items[0].scene = `See ${privatePath} for private notes`;
+      writeJson(mapPath, map);
+
+      assert.throws(
+        () => checkDesignMap(root),
+        (err) => {
+          assert.match(err.message, /contains forbidden private/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('design-map brief', () => {
+  it('renders list summary and anti-shallow --agent / --issue briefs with inlined evidence', () => {
+    const root = createValidRepo();
+    try {
+      const summary = listSummary(root);
+      assert.match(summary, /\[Demo App\] 총 2건/);
+      assert.match(summary, /runtime\/turn-drain/);
+
+      const agentBrief = renderBrief('runtime/turn-drain', { root, format: 'agent' });
+      assert.match(agentBrief, /## 코딩 전 필수 관문 \(Pre-Code Gate\)/);
+      assert.match(agentBrief, /## 겉핥기 판정 기준 \(Not Enough/);
+      assert.match(agentBrief, /## 필독 원본 레퍼런스/);
+      assert.match(agentBrief, /Turn loop drains pending tool calls before finalizing/);
+      assert.match(agentBrief, /## 연결된 설계 결정/);
+      assert.match(agentBrief, /취소 대기 타임아웃 기준 확정 필요/);
+      assert.match(agentBrief, /## Done when/);
+      assert.match(agentBrief, /- \[ \] 배치 도구 완료 전 조기 종료를 차단한다 \(test\)/);
+
+      const issueBrief = renderBrief('runtime/turn-drain', { root, format: 'issue' });
+      assert.doesNotMatch(issueBrief, /Pre-Code Gate/);
+      assert.match(issueBrief, /Turn loop drains pending tool calls before finalizing/);
+      assert.match(issueBrief, /## Done when/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('design-map build & CLI', () => {
+  it('builds static 2-tab viewer index.html + bundle.json without search box or legacy coupling', () => {
+    const root = createValidRepo();
+    try {
+      const res = buildSite(root, { outDir: 'site', writeDoc: true });
+      assert.equal(res.itemCount, 2);
+      assert.equal(res.decisionCount, 2);
+
+      const html = readFileSync(join(root, 'site/index.html'), 'utf8');
+      const bundle = JSON.parse(readFileSync(join(root, 'site/bundle.json'), 'utf8'));
+
+      assert.match(html, /설계 지도/);
+      assert.match(html, /결정 피드/);
+      assert.match(html, /에이전트 지시 복사/);
+      assert.match(html, /이슈 본문 복사/);
+      assert.match(html, /연결된 내 결정/);
+      assert.doesNotMatch(html, /type="search"/i);
+      assert.doesNotMatch(html, /talk\.json/);
+      assert.doesNotMatch(html, /live-design\.json/);
+
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(scriptMatch, 'index.html must contain an inline script');
+      assert.doesNotThrow(() => new vm.Script(scriptMatch[1]));
+
+      assert.equal(bundle.project.id, 'demo-app');
+      assert.equal(bundle.items[0].evidence_details.length, 1);
+      assert.equal(bundle.items[0].evidence_details[0].id, 'ev-loop');
+      assert.equal(bundle.items[0].linked_decisions.length, 2);
+      assert.equal(bundle.decisions.length, 2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('executes CLI end-to-end (--help, init, check, brief, build)', () => {
+    const helpOut = execFileSync(process.execPath, [BIN_PATH, '--help'], { encoding: 'utf8' });
+    assert.match(helpOut, /design-map v/);
+    assert.match(helpOut, /Commands:/);
+
+    const root = makeTempRepo();
+    try {
+      mkdirSync(join(root, 'src'), { recursive: true });
+      writeFileSync(join(root, 'src/main.js'), 'console.log(1);\n', 'utf8');
+
+      execFileSync(process.execPath, [BIN_PATH, 'init', '--dir', root, '--name', 'CLI Demo'], {
+        encoding: 'utf8',
+      });
+      const checkOut = execFileSync(process.execPath, [BIN_PATH, 'check', '--dir', root], {
+        encoding: 'utf8',
+      });
+      assert.match(checkOut, /\[CLI Demo\] OK/);
+
+      const briefOut = execFileSync(
+        process.execPath,
+        [BIN_PATH, 'brief', 'core/bootstrap-guard', '--dir', root, '--agent'],
+        { encoding: 'utf8' },
+      );
+      assert.match(briefOut, /Pre-Code Gate/);
+
+      execFileSync(
+        process.execPath,
+        [BIN_PATH, 'build', '--dir', root, '--out', 'dist', '--write-doc'],
+        { encoding: 'utf8' },
+      );
+      const docCheckOut = execFileSync(
+        process.execPath,
+        [BIN_PATH, 'check', '--dir', root, '--check-doc'],
+        { encoding: 'utf8' },
+      );
+      assert.match(docCheckOut, /doc synced/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

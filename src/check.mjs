@@ -1,0 +1,525 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
+import {
+  ALLOWED_DECISIONS_KEYS,
+  ALLOWED_DECISION_ENTRY_KEYS,
+  ALLOWED_DECISION_LINE_KEYS,
+  ALLOWED_ENGINE_KEYS,
+  ALLOWED_EVIDENCE_KEYS,
+  ALLOWED_ITEM_KEYS,
+  ALLOWED_MAP_KEYS,
+  ALLOWED_POLICY_KEYS,
+  ALLOWED_PROJECT_KEYS,
+  ALLOWED_PROOF_KEYS,
+  ARRAY_LIMITS,
+  DECISIONS_VERSION,
+  DECISION_KINDS,
+  DEFAULT_POLICY,
+  DesignMapError,
+  ENGINE_GROUPS,
+  KINDS,
+  MAP_VERSION,
+  POLICY_CEILING,
+  PRIVATE_RE,
+  STATUSES,
+  TIERS,
+  WORKSPACES,
+  loadDesignMap,
+  normalizeRepoPath,
+  parseCargoWorkspaceMembers,
+} from './schema.mjs';
+import { renderDesignMapDoc } from './build.mjs';
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const COMMIT_RE = /^[0-9a-f]{7,40}$/;
+const SLUG_RE = /^[a-z][a-z0-9-]*$/;
+const ITEM_ID_RE = /^[a-z0-9-]+\/[a-z0-9-]+$/;
+const ENTRY_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
+const ADR_RE = /^\d{4}$/;
+const URL_RE = /^https?:\/\/\S+$/i;
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function checkAllowedKeys(obj, allowed, label, errors) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      errors.push(`${label}: unknown key "${key}"`);
+    }
+  }
+}
+
+function checkText(value, max, label, errors, { allowEmpty = false } = {}) {
+  if (typeof value !== 'string') {
+    errors.push(`${label}: must be a string`);
+    return;
+  }
+  if (!allowEmpty && value.trim().length === 0) {
+    errors.push(`${label}: must not be empty`);
+    return;
+  }
+  if (PRIVATE_RE.test(value)) {
+    errors.push(`${label}: contains forbidden private path, domain, or email`);
+  }
+  if (value.length > max) {
+    errors.push(`${label}: exceeds max length (${value.length}/${max} chars)`);
+  }
+}
+
+function checkRelativePath(rawPath, repoRoot, label, errors, { mustExist = false } = {}) {
+  if (typeof rawPath !== 'string' || rawPath.trim().length === 0) {
+    errors.push(`${label}: path must be a non-empty string`);
+    return null;
+  }
+  if (PRIVATE_RE.test(rawPath)) {
+    errors.push(`${label}: contains forbidden private info`);
+    return null;
+  }
+  if (rawPath.startsWith('/') || rawPath.startsWith('\\')) {
+    errors.push(`${label}: path must be relative to repository root (${rawPath})`);
+    return null;
+  }
+  const normalized = normalizeRepoPath(rawPath);
+  const abs = resolve(repoRoot, normalized);
+  const rel = relative(repoRoot, abs);
+  if (rel.startsWith('..') || rel === '') {
+    errors.push(`${label}: path escapes repository root (${rawPath})`);
+    return null;
+  }
+  if (mustExist && !existsSync(abs)) {
+    errors.push(`${label}: live path does not exist in repo (${normalized})`);
+  }
+  return normalized;
+}
+
+function isMemberCovered(member, normalizedLivePaths) {
+  return normalizedLivePaths.some(
+    (lp) => lp === member || member.startsWith(`${lp}/`) || lp.startsWith(`${member}/`),
+  );
+}
+
+export function checkDesignMap(
+  repoDir = process.cwd(),
+  { checkDoc = false, docPath = 'docs/DESIGN-MAP.md' } = {},
+) {
+  const loaded = loadDesignMap(repoDir);
+  const { root, map, decisions, evidence } = loaded;
+  const errors = [];
+
+  if (!isPlainObject(map)) {
+    throw new DesignMapError('.design-map/map.json must be a JSON object', {
+      code: 'VALIDATION_FAILED',
+      issues: ['.design-map/map.json must be a JSON object'],
+    });
+  }
+
+  checkAllowedKeys(map, ALLOWED_MAP_KEYS, 'map.json', errors);
+  if (map.version !== MAP_VERSION) {
+    errors.push(`map.json.version: must be ${MAP_VERSION}`);
+  }
+
+  // Validate project
+  let workspace = 'none';
+  if (!isPlainObject(map.project)) {
+    errors.push('map.json.project: must be an object');
+  } else {
+    checkAllowedKeys(map.project, ALLOWED_PROJECT_KEYS, 'map.json.project', errors);
+    if (typeof map.project.id !== 'string' || !SLUG_RE.test(map.project.id)) {
+      errors.push('map.json.project.id: must match /^[a-z][a-z0-9-]*$/');
+    }
+    checkText(map.project.name, 60, 'map.json.project.name', errors);
+    checkText(map.project.repo, 120, 'map.json.project.repo', errors);
+    if (map.project.workspace !== undefined) {
+      if (!WORKSPACES.includes(map.project.workspace)) {
+        errors.push(`map.json.project.workspace: must be one of ${WORKSPACES.join(', ')}`);
+      } else {
+        workspace = map.project.workspace;
+      }
+    }
+  }
+
+  // Validate policy
+  const policy = { ...DEFAULT_POLICY };
+  if (!isPlainObject(map.policy)) {
+    errors.push('map.json.policy: must be an object');
+  } else {
+    checkAllowedKeys(map.policy, ALLOWED_POLICY_KEYS, 'map.json.policy', errors);
+    for (const [key, ceiling] of Object.entries(POLICY_CEILING)) {
+      const val = map.policy[key];
+      if (!Number.isInteger(val) || val < 20 || val > ceiling) {
+        errors.push(`map.json.policy.${key}: must be an integer between 20 and ${ceiling}`);
+      } else {
+        policy[key] = val;
+      }
+    }
+    if (map.policy.adr_mode !== 'constitutional-only') {
+      errors.push('map.json.policy.adr_mode: must be "constitutional-only"');
+    }
+    if (map.policy.long_spec_docs !== 'forbidden') {
+      errors.push('map.json.policy.long_spec_docs: must be "forbidden"');
+    }
+    if (map.policy.require_proof_for_verified !== true) {
+      errors.push('map.json.policy.require_proof_for_verified: must be true');
+    }
+  }
+
+  // Validate engines
+  const engineMap = new Map();
+  const allEngineLivePaths = [];
+  if (!Array.isArray(map.engines) || map.engines.length === 0) {
+    errors.push('map.json.engines: must be a non-empty array');
+  } else {
+    for (const eng of map.engines) {
+      if (!isPlainObject(eng)) {
+        errors.push('map.json.engines[]: entry must be an object');
+        continue;
+      }
+      const label = `engine(${eng.id ?? 'unknown'})`;
+      checkAllowedKeys(eng, ALLOWED_ENGINE_KEYS, label, errors);
+      if (typeof eng.id !== 'string' || !SLUG_RE.test(eng.id)) {
+        errors.push(`${label}.id: must match /^[a-z][a-z0-9-]*$/`);
+      } else if (engineMap.has(eng.id)) {
+        errors.push(`${label}.id: duplicate engine id "${eng.id}"`);
+      } else {
+        engineMap.set(eng.id, eng);
+      }
+      if (!ENGINE_GROUPS.includes(eng.group)) {
+        errors.push(`${label}.group: must be "module" or "pillar"`);
+      }
+      checkText(eng.name, 40, `${label}.name`, errors);
+      checkText(eng.alias, 40, `${label}.alias`, errors, { allowEmpty: true });
+      checkText(eng.role, 120, `${label}.role`, errors);
+
+      if (!Array.isArray(eng.live_paths)) {
+        errors.push(`${label}.live_paths: must be an array`);
+      } else {
+        if (eng.group === 'module' && eng.live_paths.length === 0) {
+          errors.push(`${label}.live_paths: module engines must declare at least one live path`);
+        }
+        for (const p of eng.live_paths) {
+          const normalized = checkRelativePath(p, root, `${label}.live_paths`, errors, {
+            mustExist: true,
+          });
+          if (normalized) allEngineLivePaths.push(normalized);
+        }
+      }
+
+      if (!Array.isArray(eng.ignore_paths)) {
+        errors.push(`${label}.ignore_paths: must be an array`);
+      } else {
+        for (const p of eng.ignore_paths) {
+          checkText(p, 160, `${label}.ignore_paths`, errors);
+        }
+      }
+    }
+  }
+
+  // Validate evidence files before checking item references
+  for (const [eid, ev] of evidence.entries()) {
+    const label = `evidence(${eid})`;
+    if (!ENTRY_ID_RE.test(eid)) {
+      errors.push(`${label}: filename id must match /^[a-z0-9][a-z0-9_-]*$/`);
+    }
+    if (!isPlainObject(ev)) {
+      errors.push(`${label}: must be a JSON object`);
+      continue;
+    }
+    checkAllowedKeys(ev, ALLOWED_EVIDENCE_KEYS, label, errors);
+    checkText(ev.ref, 80, `${label}.ref`, errors);
+    checkText(ev.kind, 40, `${label}.kind`, errors);
+    if (typeof ev.date !== 'string' || !DATE_RE.test(ev.date)) {
+      errors.push(`${label}.date: must be YYYY-MM-DD`);
+    }
+    checkText(ev.finding, 400, `${label}.finding`, errors);
+    if (ev.question !== undefined) checkText(ev.question, 240, `${label}.question`, errors);
+    if (ev.limit !== undefined) checkText(ev.limit, 240, `${label}.limit`, errors);
+    if (ev.url !== undefined) {
+      checkText(ev.url, 300, `${label}.url`, errors);
+      if (typeof ev.url === 'string' && !URL_RE.test(ev.url)) {
+        errors.push(`${label}.url: must be a valid http(s) URL`);
+      }
+    }
+  }
+
+  // Validate items
+  const itemIds = new Set();
+  if (!Array.isArray(map.items)) {
+    errors.push('map.json.items: must be an array');
+  } else {
+    for (const item of map.items) {
+      if (!isPlainObject(item)) {
+        errors.push('map.json.items[]: entry must be an object');
+        continue;
+      }
+      const label = `item(${item.id ?? 'unknown'})`;
+      checkAllowedKeys(item, ALLOWED_ITEM_KEYS, label, errors);
+
+      if (typeof item.id !== 'string' || !ITEM_ID_RE.test(item.id)) {
+        errors.push(`${label}.id: must match /^[a-z0-9-]+\\/[a-z0-9-]+$/`);
+      } else if (itemIds.has(item.id)) {
+        errors.push(`${label}.id: duplicate item id "${item.id}"`);
+      } else {
+        itemIds.add(item.id);
+      }
+
+      if (!KINDS.includes(item.kind)) {
+        errors.push(`${label}.kind: must be one of ${KINDS.join(', ')}`);
+      }
+      if (!TIERS.includes(item.tier)) {
+        errors.push(`${label}.tier: must be one of ${TIERS.join(', ')}`);
+      }
+      if (!STATUSES.includes(item.status)) {
+        errors.push(`${label}.status: must be one of ${STATUSES.join(', ')}`);
+      }
+
+      const eng = engineMap.get(item.engine);
+      if (!eng) {
+        errors.push(`${label}.engine: unknown engine "${item.engine}"`);
+      } else if (
+        (item.kind === 'pillar' && eng.group !== 'pillar') ||
+        (item.kind === 'mechanism' && eng.group !== 'module')
+      ) {
+        errors.push(`${label}: kind "${item.kind}" does not match engine group "${eng.group}"`);
+      }
+
+      checkText(item.title, 60, `${label}.title`, errors);
+      checkText(item.scene, policy.max_scene_chars, `${label}.scene`, errors);
+
+      if (item.status !== 'verified') {
+        checkText(item.current_gap, policy.max_gap_chars, `${label}.current_gap`, errors);
+      } else if (item.current_gap !== undefined) {
+        checkText(item.current_gap, policy.max_gap_chars, `${label}.current_gap`, errors);
+      }
+
+      const [mkMin, mkMax] = ARRAY_LIMITS.mustKeep;
+      if (!Array.isArray(item.must_keep) || item.must_keep.length < mkMin || item.must_keep.length > mkMax) {
+        errors.push(`${label}.must_keep: must have ${mkMin}..${mkMax} entries`);
+      } else {
+        for (const x of item.must_keep) checkText(x, policy.max_bullet_chars, `${label}.must_keep`, errors);
+      }
+
+      const [neMin, neMax] = ARRAY_LIMITS.notEnough;
+      if (!Array.isArray(item.not_enough) || item.not_enough.length < neMin || item.not_enough.length > neMax) {
+        errors.push(`${label}.not_enough: must have ${neMin}..${neMax} entries`);
+      } else {
+        for (const x of item.not_enough) checkText(x, policy.max_bullet_chars, `${label}.not_enough`, errors);
+      }
+
+      const [dwMin, dwMax] = ARRAY_LIMITS.doneWhen;
+      if (!Array.isArray(item.done_when) || item.done_when.length < dwMin || item.done_when.length > dwMax) {
+        errors.push(`${label}.done_when: must have ${dwMin}..${dwMax} entries`);
+      } else {
+        for (const x of item.done_when) {
+          checkText(x, policy.max_bullet_chars, `${label}.done_when`, errors);
+          if (typeof x === 'string') {
+            if (item.kind === 'mechanism' && !x.endsWith('(test)')) {
+              errors.push(`${label}.done_when: mechanism checks must end with "(test)": ${x}`);
+            } else if (item.kind === 'pillar' && !x.endsWith('(test)') && !x.endsWith('(check)')) {
+              errors.push(`${label}.done_when: pillar checks must end with "(test)" or "(check)": ${x}`);
+            }
+          }
+        }
+      }
+
+      checkText(item.target_repo, 120, `${label}.target_repo`, errors);
+
+      if (!Array.isArray(item.live_paths) || item.live_paths.length === 0) {
+        errors.push(`${label}.live_paths: must declare at least one live path`);
+      } else {
+        for (const p of item.live_paths) {
+          checkRelativePath(p, root, `${label}.live_paths`, errors, { mustExist: true });
+        }
+      }
+
+      if (!Array.isArray(item.ignore_paths)) {
+        errors.push(`${label}.ignore_paths: must be an array`);
+      } else {
+        for (const p of item.ignore_paths) checkText(p, 160, `${label}.ignore_paths`, errors);
+      }
+
+      if (!Array.isArray(item.refs)) {
+        errors.push(`${label}.refs: must be an array`);
+      } else {
+        for (const r of item.refs) checkText(r, 80, `${label}.refs`, errors);
+      }
+
+      if (!Array.isArray(item.adrs) || !item.adrs.every((n) => typeof n === 'string' && ADR_RE.test(n))) {
+        errors.push(`${label}.adrs: must be an array of 4-digit ADR numbers`);
+      }
+
+      if (!Array.isArray(item.evidence)) {
+        errors.push(`${label}.evidence: must be an array`);
+      } else {
+        for (const eid of item.evidence) {
+          if (typeof eid !== 'string' || !evidence.has(eid)) {
+            errors.push(`${label}.evidence: missing evidence file .design-map/evidence/${eid}.json`);
+          }
+        }
+      }
+
+      if (!Array.isArray(item.issues) || !item.issues.every((n) => Number.isInteger(n) && n > 0)) {
+        errors.push(`${label}.issues: must be an array of positive integers`);
+      }
+
+      if (item.decision_lines !== undefined) {
+        if (!Array.isArray(item.decision_lines)) {
+          errors.push(`${label}.decision_lines: must be an array`);
+        } else {
+          for (const dl of item.decision_lines) {
+            if (!isPlainObject(dl)) {
+              errors.push(`${label}.decision_lines[]: must be an object`);
+              continue;
+            }
+            checkAllowedKeys(dl, ALLOWED_DECISION_LINE_KEYS, `${label}.decision_lines`, errors);
+            checkText(dl.name, 60, `${label}.decision_lines.name`, errors);
+            checkText(dl.line, policy.max_gap_chars, `${label}.decision_lines.line`, errors);
+          }
+        }
+      }
+
+      // Grounding rules
+      if (item.kind === 'mechanism' && Array.isArray(item.refs) && item.refs.length > 0) {
+        if (!Array.isArray(item.evidence) || item.evidence.length === 0) {
+          errors.push(`${label}: mechanism with external refs requires at least 1 evidence file`);
+        }
+      }
+      if (item.kind === 'pillar') {
+        const hasAdr = Array.isArray(item.adrs) && item.adrs.length > 0;
+        const hasEv = Array.isArray(item.evidence) && item.evidence.length > 0;
+        if (!hasAdr && !hasEv) {
+          errors.push(`${label}: pillar requires at least 1 ADR or 1 evidence file`);
+        }
+      }
+
+      // Verified proof gate
+      if (item.status === 'verified') {
+        if (!isPlainObject(item.proof)) {
+          errors.push(`${label}: verified status requires proof { commit, checked_at, evidence }`);
+        } else {
+          checkAllowedKeys(item.proof, ALLOWED_PROOF_KEYS, `${label}.proof`, errors);
+          if (typeof item.proof.commit !== 'string' || !COMMIT_RE.test(item.proof.commit)) {
+            errors.push(`${label}.proof.commit: must be a 7..40 char hex commit SHA`);
+          }
+          if (typeof item.proof.checked_at !== 'string' || !DATE_RE.test(item.proof.checked_at)) {
+            errors.push(`${label}.proof.checked_at: must be YYYY-MM-DD`);
+          }
+          checkText(item.proof.evidence, 200, `${label}.proof.evidence`, errors);
+        }
+      } else if (item.proof !== undefined) {
+        checkAllowedKeys(item.proof, ALLOWED_PROOF_KEYS, `${label}.proof`, errors);
+      }
+    }
+  }
+
+  // Validate decisions.json
+  const decisionIds = new Set();
+  if (!isPlainObject(decisions)) {
+    errors.push('decisions.json: must be a JSON object');
+  } else {
+    checkAllowedKeys(decisions, ALLOWED_DECISIONS_KEYS, 'decisions.json', errors);
+    if (decisions.version !== DECISIONS_VERSION) {
+      errors.push(`decisions.json.version: must be ${DECISIONS_VERSION}`);
+    }
+    if (!Array.isArray(decisions.entries)) {
+      errors.push('decisions.json.entries: must be an array');
+    } else {
+      for (const entry of decisions.entries) {
+        if (!isPlainObject(entry)) {
+          errors.push('decisions.json.entries[]: must be an object');
+          continue;
+        }
+        const label = `decision(${entry.id ?? 'unknown'})`;
+        checkAllowedKeys(entry, ALLOWED_DECISION_ENTRY_KEYS, label, errors);
+        if (typeof entry.id !== 'string' || !ENTRY_ID_RE.test(entry.id)) {
+          errors.push(`${label}.id: must match /^[a-z0-9][a-z0-9_-]*$/`);
+        } else if (decisionIds.has(entry.id)) {
+          errors.push(`${label}.id: duplicate decision id "${entry.id}"`);
+        } else {
+          decisionIds.add(entry.id);
+        }
+        if (!DECISION_KINDS.includes(entry.kind)) {
+          errors.push(`${label}.kind: must be one of ${DECISION_KINDS.join(', ')}`);
+        }
+        if (typeof entry.date !== 'string' || !DATE_RE.test(entry.date)) {
+          errors.push(`${label}.date: must be YYYY-MM-DD`);
+        }
+        checkText(entry.title, 80, `${label}.title`, errors);
+        checkText(entry.now, policy.max_gap_chars, `${label}.now`, errors);
+        if (entry.kind === 'changed') {
+          checkText(entry.was, policy.max_gap_chars, `${label}.was`, errors);
+        } else if (entry.was !== undefined) {
+          checkText(entry.was, policy.max_gap_chars, `${label}.was`, errors);
+        }
+        if (entry.item_ids !== undefined) {
+          if (!Array.isArray(entry.item_ids)) {
+            errors.push(`${label}.item_ids: must be an array`);
+          } else {
+            for (const iid of entry.item_ids) {
+              if (!itemIds.has(iid)) {
+                errors.push(`${label}.item_ids: unknown item id "${iid}"`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Real repo drift: Cargo workspace member coverage
+  let workspaceMembers = [];
+  if (workspace === 'cargo') {
+    const parsed = parseCargoWorkspaceMembers(root);
+    if (!parsed) {
+      errors.push('workspace(cargo): missing Cargo.toml or [workspace] section at repository root');
+    } else if (parsed.members.length === 0) {
+      errors.push('workspace(cargo): [workspace].members is empty');
+    } else {
+      workspaceMembers = parsed.members;
+      for (const member of parsed.members) {
+        if (!isMemberCovered(member, allEngineLivePaths)) {
+          errors.push(
+            `workspace(cargo): uncovered crate "${member}" — add it to an engine's live_paths`,
+          );
+        }
+      }
+    }
+  }
+
+  // Optional generated doc drift check
+  if (checkDoc && errors.length === 0) {
+    const expected = renderDesignMapDoc(loaded);
+    const fullDocPath = resolve(root, docPath);
+    if (!existsSync(fullDocPath)) {
+      errors.push(
+        `doc drift: missing ${docPath} — run \`design-map build --write-doc\` to generate it`,
+      );
+    } else {
+      const actual = readFileSync(fullDocPath, 'utf8');
+      if (actual !== expected) {
+        errors.push(
+          `doc drift: ${docPath} is out of date — run \`design-map build --write-doc\` to sync`,
+        );
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new DesignMapError(
+      `Design map validation failed (${errors.length} issue${errors.length === 1 ? '' : 's'}):\n${errors.map((e) => `  - ${e}`).join('\n')}`,
+      { code: 'VALIDATION_FAILED', issues: errors },
+    );
+  }
+
+  return {
+    project: map.project.name,
+    engines: map.engines.filter((e) => e.group === 'module').length,
+    pillarsCount: map.engines.filter((e) => e.group === 'pillar').length,
+    mechanisms: map.items.filter((x) => x.kind === 'mechanism').length,
+    pillars: map.items.filter((x) => x.kind === 'pillar').length,
+    evidence: evidence.size,
+    decisions: decisions.entries.length,
+    workspaceMembers: workspaceMembers.length,
+    docChecked: checkDoc,
+  };
+}
