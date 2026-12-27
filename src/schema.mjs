@@ -30,11 +30,29 @@ export const TIER_LABEL = {
 
 export const STATUSES = ['shallow', 'in_progress', 'planned', 'verified'];
 export const STATUS_LABEL = {
-  shallow: '겉핥기·보완 필요',
-  in_progress: '진행 중',
-  planned: '설계 전',
-  verified: '깊이 검증됨',
+  shallow: '겉핥기',
+  in_progress: '구현 중',
+  planned: '구현 전',
+  verified: '검증됨',
 };
+
+export const DIALOGUES = ['needed', 'aligned'];
+export const DIALOGUE_LABEL = {
+  needed: '대담 필요',
+  aligned: '대담 완료',
+};
+
+export function effectiveDialogue(item, decisionsEntries = []) {
+  if (
+    Array.isArray(decisionsEntries) &&
+    decisionsEntries.some(
+      (d) => d?.kind === 'gate' && Array.isArray(d.item_ids) && d.item_ids.includes(item?.id),
+    )
+  ) {
+    return 'needed';
+  }
+  return item?.dialogue === 'needed' ? 'needed' : 'aligned';
+}
 
 export const DECISION_KINDS = ['gate', 'changed', 'decided'];
 export const DECISION_KIND_LABEL = {
@@ -103,6 +121,7 @@ export const ALLOWED_ITEM_KEYS = new Set([
   'refs',
   'adrs',
   'status',
+  'dialogue',
   'scene',
   'must_keep',
   'not_enough',

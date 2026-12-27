@@ -66,7 +66,8 @@ svg{display:block;flex:none}
 .pill.in_progress,.pill.changed{background:var(--lib-sky);color:var(--lib-blue)}
 .pill.planned{background:var(--fill);color:var(--label-2)}
 .pill.verified,.pill.decided{background:var(--soft);color:var(--flat-ink)}
-.pill.p0,.pill.gate{background:var(--lib-sand);color:var(--orange-text)}
+.pill.p0,.pill.gate,.pill.d-needed{background:var(--lib-sand);color:var(--orange-text)}
+.pill.d-aligned{background:var(--soft);color:var(--flat-ink);opacity:.86}
 .pill.p1,.pill.p2{background:var(--fill);color:var(--label-2)}
 .pill.p2{opacity:.78}
 
@@ -204,10 +205,14 @@ const icon = (name, size = 18) => {
 const num = text => h('span', { class: 'num' }, String(text));
 
 const STATUS = {
-  shallow: { label: '겉핥기·보완 필요', icon: 'alert' },
-  in_progress: { label: '진행 중', icon: 'dot' },
-  planned: { label: '설계 전', icon: 'circle' },
-  verified: { label: '깊이 검증됨', icon: 'check' },
+  shallow: { label: '겉핥기', icon: 'alert' },
+  in_progress: { label: '구현 중', icon: 'dot' },
+  planned: { label: '구현 전', icon: 'circle' },
+  verified: { label: '검증됨', icon: 'check' },
+};
+const DIALOGUE = {
+  needed: { label: '대담 필요' },
+  aligned: { label: '대담 완료' },
 };
 const TIERS = { P0: 'P0 지금 필수', P1: 'P1 공개 전', P2: 'P2 확장' };
 const KINDS = { mechanism: '모듈 메커니즘', pillar: '횡단 원칙' };
@@ -254,13 +259,21 @@ function linkedDecisions(item) {
   return out;
 }
 
+function itemDialogue(item) {
+  if (item.effective_dialogue === 'needed' || item.effective_dialogue === 'aligned') return item.effective_dialogue;
+  if (Array.isArray(bundle?.decisions) && bundle.decisions.some(d => d.kind === 'gate' && Array.isArray(d.item_ids) && d.item_ids.includes(item.id))) return 'needed';
+  return item.dialogue === 'needed' ? 'needed' : 'aligned';
+}
+
 function buildBrief(item, mode) {
   const eng = bundle.engines.find(e => e.id === item.engine);
   const linked = linkedDecisions(item);
+  const dialogue = itemDialogue(item);
   const out = [
     `# [${eng?.name ?? item.engine} · ${item.tier}] ${item.title}`, '',
     `- **ID:** \`${item.id}\` (${KINDS[item.kind] ?? item.kind})`,
-    `- **상태:** ${STATUS[item.status]?.label ?? item.status} (\`${item.status}\`)`,
+    `- **대담 상태:** ${DIALOGUE[dialogue]?.label ?? dialogue} (\`${dialogue}\`)`,
+    `- **코드 상태:** ${STATUS[item.status]?.label ?? item.status} (\`${item.status}\`)`,
     `- **우선순위:** ${TIERS[item.tier] ?? item.tier}`,
     `- **대상 저장소:** \`${item.target_repo}\``,
     `- **관련 ADR:** ${item.adrs?.length ? item.adrs.map(n => 'ADR ' + n).join(', ') : '-'}`,
@@ -269,6 +282,13 @@ function buildBrief(item, mode) {
   ];
   if (item.proof) {
     out.push(`- **검증 커밋:** \`${item.proof.commit}\` (${item.proof.checked_at}) — ${item.proof.evidence}`);
+  }
+  if (dialogue === 'needed') {
+    out.push(
+      '',
+      '> [!WARNING]',
+      '> **대담 필요:** 이 항목은 아직 소유자와 합의되지 않은 결정(또는 열린 확인 게이트)이 남아 있습니다. 코드 구현 전에 소유자와 대담을 먼저 끝내세요.',
+    );
   }
   out.push('', '## 장면 (Why)', '', item.scene);
   if (item.current_gap) out.push('', '## 현재 갭', '', item.current_gap);
@@ -329,6 +349,7 @@ const rows = items => h('ol', { class: 'card rows' }, items);
 
 function itemRow(item, selected) {
   const st = STATUS[item.status] ?? STATUS.planned;
+  const dlg = itemDialogue(item);
   return h('li', {}, h('a', {
     class: 'row ' + item.status + (item.id === selected ? ' on' : ''),
     href: '#x' + item.id,
@@ -338,32 +359,38 @@ function itemRow(item, selected) {
     icon(st.icon, 20),
     h('div', { class: 'text' }, h('strong', {}, item.title), h('p', {}, item.status === 'shallow' ? item.current_gap : item.scene)),
     h('span', { class: 'pill ' + item.tier.toLowerCase() }, item.tier),
+    h('span', { class: 'pill d-' + dlg }, DIALOGUE[dlg].label),
     h('span', { class: 'pill ' + item.status }, st.label),
     icon('right', 18)));
 }
 
-function mapView({ status, tier, engineId, selected }) {
+function mapView({ status, tier, dialogue, engineId, selected }) {
   const { engines, items, decisions } = bundle;
-  const matches = item => (!status || item.status === status) && (!tier || item.tier === tier);
+  const matches = item => (!status || item.status === status) && (!tier || item.tier === tier) && (!dialogue || itemDialogue(item) === dialogue);
   const counts = { shallow: 0, in_progress: 0, planned: 0, verified: 0 };
-  for (const item of items) if (!tier || item.tier === tier) counts[item.status]++;
+  for (const item of items) if ((!tier || item.tier === tier) && (!dialogue || itemDialogue(item) === dialogue)) counts[item.status]++;
 
   const kpis = h('div', { class: 'kpis' }, Object.entries(STATUS).map(([st, meta]) =>
     h('a', { class: 'kpi ' + st + (status === st ? ' on' : ''), href: status === st ? '#' : '#s' + st },
       h('span', { class: 'k-label' }, meta.label), h('span', { class: 'k-num' }, String(counts[st])))));
 
+  const neededCount = items.filter(item => itemDialogue(item) === 'needed').length;
+  const alignedCount = items.length - neededCount;
   const tierBar = h('div', { class: 'chips' },
-    h('a', { class: 'chip' + (!tier && !status ? ' on' : ''), href: '#' }, '전체 ', num(items.length)),
+    h('a', { class: 'chip' + (!tier && !status && !dialogue ? ' on' : ''), href: '#' }, '전체 ', num(items.length)),
+    h('a', { class: 'chip' + (dialogue === 'needed' ? ' on' : ''), href: dialogue === 'needed' ? '#' : '#dneeded' }, '대담 필요 ', num(neededCount)),
+    h('a', { class: 'chip' + (dialogue === 'aligned' ? ' on' : ''), href: dialogue === 'aligned' ? '#' : '#daligned' }, '대담 완료 ', num(alignedCount)),
     ...Object.entries(TIERS).map(([t, label]) =>
       h('a', { class: 'chip' + (tier === t ? ' on' : ''), href: tier === t ? '#' : '#u' + t }, label, ' ', num(items.filter(item => item.tier === t).length))));
 
   const shallow = items.filter(item => item.status === 'shallow' && matches(item));
+  const needsDialogue = items.filter(item => itemDialogue(item) === 'needed' && matches(item));
   const gates = decisions.filter(d => d.kind === 'gate');
   const shownEngines = engineId ? engines.filter(e => e.id === engineId) : engines;
 
   const byGroup = grp => shownEngines.filter(e => e.group === grp).map(e => {
     const groupItems = items.filter(item => item.engine === e.id && matches(item));
-    if (!groupItems.length && (status || tier || !engineId)) return null;
+    if (!groupItems.length && (status || tier || dialogue || !engineId)) return null;
     return [
       head(e.name, e.alias || undefined, !engineId && '#e' + e.id, '이것만 보기'),
       h('p', { class: 'engine-meta' }, e.role),
@@ -374,11 +401,15 @@ function mapView({ status, tier, engineId, selected }) {
   return [
     !engineId && kpis,
     !engineId && tierBar,
-    !engineId && !status && shallow.length > 0 && [
+    !engineId && !status && !dialogue && !tier && needsDialogue.length > 0 && [
+      head('지금 대담이 필요한 항목', needsDialogue.length, '#dneeded', '대담 필요만 보기'),
+      rows(needsDialogue.map(item => itemRow(item, selected))),
+    ],
+    !engineId && !status && !dialogue && shallow.length > 0 && [
       head('지금 겉핥기 상태 — 보완 필요', shallow.length),
       rows(shallow.map(item => itemRow(item, selected))),
     ],
-    !engineId && !status && !tier && gates.length > 0 && [
+    !engineId && !status && !dialogue && !tier && gates.length > 0 && [
       head('지금 확인 필요', gates.length, '#feed/gate', '결정 피드에서 보기'),
       rows(gates.slice(0, 3).map(d => h('li', {}, h('a', { class: 'row gate', href: '#feed/gate' },
         icon('alert', 20),
@@ -406,6 +437,7 @@ function itemDetail(id) {
   const item = items.find(x => x.id === id);
   const eng = engines.find(e => e.id === item.engine);
   const st = STATUS[item.status] ?? STATUS.planned;
+  const dlg = itemDialogue(item);
   const linked = linkedDecisions(item);
   const lessons = referenceLessons(item);
   const evidenceCount = item.evidence_details?.length ?? item.evidence?.length ?? 0;
@@ -413,11 +445,13 @@ function itemDetail(id) {
 
   const body = [
     h('div', { class: 'pills' },
+      h('span', { class: 'pill d-' + dlg }, DIALOGUE[dlg].label),
       h('span', { class: 'pill ' + item.status }, st.label),
       h('span', { class: 'pill ' + item.tier.toLowerCase() }, TIERS[item.tier] ?? item.tier),
       h('span', { class: 'pill planned' }, eng?.name ?? item.engine)),
     h('h2', {}, item.title),
     h('p', { class: 'answer' }, item.scene),
+    dlg === 'needed' && h('p', { class: 'gap-box' }, '대담 필요: 아직 소유자 결정(또는 열린 확인 게이트)이 남아 있어 코드 구현 전 대담이 필요합니다.'),
     h('div', { class: 'actions' },
       copyBtn('에이전트 지시 복사', buildBrief(item, 'agent'), false),
       copyBtn('이슈 본문 복사', buildBrief(item, 'issue'), true)),
@@ -488,6 +522,7 @@ function route(hash) {
   const p = hash[1], id = hash.slice(2);
   if (p === 'e' && bundle.engines.some(e => e.id === id)) return { tab: 'map', engineId: id, base: '#e' + id };
   if (p === 's' && STATUS[id]) return { tab: 'map', status: id, base: '#s' + id, nav: '' };
+  if (p === 'd' && DIALOGUE[id]) return { tab: 'map', dialogue: id, base: '#d' + id, nav: '' };
   if (p === 'u' && TIERS[id]) return { tab: 'map', tier: id, base: '#u' + id, nav: '' };
   if (p === 'x' && bundle.items.some(item => item.id === id)) return { tab: 'map', base: '', focus: id, detailId: id };
   return { tab: 'map', base: '' };
@@ -507,14 +542,15 @@ function draw() {
     : r.tab === 'feed' ? '결정 피드'
     : r.engineId ? bundle.engines.find(e => e.id === r.engineId)?.name
     : r.status ? STATUS[r.status].label
+    : r.dialogue ? DIALOGUE[r.dialogue].label
     : r.tier ? TIERS[r.tier]
     : `${projectName} 설계 지도`;
   document.title = `${title} · ${projectName}`;
 
-  const showBack = full || (r.tab === 'map' && (r.engineId || r.status || r.tier));
+  const showBack = full || (r.tab === 'map' && (r.engineId || r.status || r.dialogue || r.tier));
   $('bar').replaceChildren(...[showBack && back(full ? r.base : '#', '뒤로'), h('h1', {}, title), opener].filter(Boolean));
   $('view').className = full || r.tab === 'feed' ? 'read' : '';
-  $('view').replaceChildren(...[full ? own.node : r.tab === 'feed' ? feedView(r.sub) : mapView({ status: r.status, tier: r.tier, engineId: r.engineId, selected: r.focus })].flat(Infinity).filter(Boolean));
+  $('view').replaceChildren(...[full ? own.node : r.tab === 'feed' ? feedView(r.sub) : mapView({ status: r.status, tier: r.tier, dialogue: r.dialogue, engineId: r.engineId, selected: r.focus })].flat(Infinity).filter(Boolean));
 
   $('panel').hidden = !beside;
   $('panel').replaceChildren(...beside ? [h('header', { class: 'bar' }, h('h1', {}, own.title), back(r.base, '닫기', 'x')), own.node] : []);

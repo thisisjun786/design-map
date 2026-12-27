@@ -3,10 +3,12 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DECISION_KIND_LABEL,
+  DIALOGUE_LABEL,
   STATUSES,
   STATUS_LABEL,
   TIERS,
   collectLinkedDecisions,
+  effectiveDialogue,
   loadDesignMap,
   writeFileAtomic,
 } from './schema.mjs';
@@ -27,6 +29,7 @@ export function buildBundle(loaded) {
       .filter(Boolean);
     return {
       ...item,
+      effective_dialogue: effectiveDialogue(item, decisionsEntries),
       evidence_details: evidenceDetails,
       linked_decisions: collectLinkedDecisions(item, decisionsEntries),
     };
@@ -47,8 +50,10 @@ export function renderDesignMapDoc(loaded) {
   const entries = decisions.entries ?? [];
 
   const statusCounts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+  let dialogueNeeded = 0;
   for (const item of map.items) {
     if (item.status in statusCounts) statusCounts[item.status]++;
+    if (effectiveDialogue(item, entries) === 'needed') dialogueNeeded++;
   }
 
   const lines = [
@@ -57,7 +62,7 @@ export function renderDesignMapDoc(loaded) {
     '',
     `- **Repository:** \`${map.project.repo}\``,
     `- **Policy:** ADR \`${map.policy.adr_mode}\` · Long spec docs \`${map.policy.long_spec_docs}\` · Verified proof \`${map.policy.require_proof_for_verified ? 'required' : 'optional'}\``,
-    `- **Totals:** ${map.items.length} items — ${STATUSES.map((s) => `${STATUS_LABEL[s]} ${statusCounts[s]}`).join(' · ')}`,
+    `- **Totals:** ${map.items.length} items — 대담 필요 ${dialogueNeeded} · ${STATUSES.map((s) => `${STATUS_LABEL[s]} ${statusCounts[s]}`).join(' · ')}`,
     '',
     '## Status by Tier',
     '',
@@ -95,13 +100,14 @@ export function renderDesignMapDoc(loaded) {
     }
     lines.push(
       '',
-      '| ID | Tier | Status | Title | Focus |',
-      '| --- | --- | --- | --- | --- |',
+      '| ID | Tier | Dialogue | Code Status | Title | Focus |',
+      '| --- | --- | --- | --- | --- | --- |',
     );
     for (const item of engineItems) {
+      const dlg = effectiveDialogue(item, entries);
       const focus = item.status === 'shallow' && item.current_gap ? item.current_gap : item.scene;
       lines.push(
-        `| \`${escapeMdCell(item.id)}\` | ${item.tier} | \`${item.status}\` | ${escapeMdCell(item.title)} | ${escapeMdCell(focus)} |`,
+        `| \`${escapeMdCell(item.id)}\` | ${item.tier} | ${DIALOGUE_LABEL[dlg]} | \`${item.status}\` | ${escapeMdCell(item.title)} | ${escapeMdCell(focus)} |`,
       );
     }
   }

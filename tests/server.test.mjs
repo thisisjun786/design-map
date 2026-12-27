@@ -310,6 +310,7 @@ describe('multi-project HTTP hub server', () => {
         repo: 'org/alpha-app',
         counts: {
           total: 2,
+          dialogue_needed: 1,
           shallow: 1,
           in_progress: 0,
           planned: 0,
@@ -327,6 +328,7 @@ describe('multi-project HTTP hub server', () => {
         repo: 'org/beta-app',
         counts: {
           total: 1,
+          dialogue_needed: 0,
           shallow: 0,
           in_progress: 0,
           planned: 0,

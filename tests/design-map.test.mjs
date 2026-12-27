@@ -555,6 +555,44 @@ describe('design-map evidence takeaway / avoid', () => {
     assert.equal(html.match(/<a\b[^>]*\bdata-tab=/g)?.length, 2);
     assert.doesNotMatch(html, /<input\b|type="search"/i);
   });
+
+  it('enforces two-axis dialogue state and rejects aligned items referenced by an open gate', () => {
+    const root = createValidRepo();
+    try {
+      const mapPath = join(root, '.design-map/map.json');
+      const map = JSON.parse(readFileSync(mapPath, 'utf8'));
+
+      // runtime/turn-drain has an open gate decision in createValidRepo()
+      map.items[0].dialogue = 'aligned';
+      writeJson(mapPath, map);
+      assert.throws(
+        () => checkDesignMap(root),
+        /item\(runtime\/turn-drain\)\.dialogue: cannot be "aligned" while open gate/,
+      );
+
+      // Marking it needed passes and surfaces warning in CLI + viewer briefs
+      map.items[0].dialogue = 'needed';
+      map.items[1].dialogue = 'aligned';
+      writeJson(mapPath, map);
+      assert.equal(checkDesignMap(root).mechanisms, 1);
+
+      const brief = renderBrief('runtime/turn-drain', { root, format: 'agent' });
+      assert.match(brief, /- \*\*대담 상태:\*\* 대담 필요 \(`needed`\)/);
+      assert.match(brief, /- \*\*코드 상태:\*\* 겉핥기 \(`shallow`\)/);
+      assert.match(brief, /> \*\*대담 필요:\*\*/);
+
+      const alignedBrief = renderBrief('boundaries/strict-check', { root, format: 'agent' });
+      assert.match(alignedBrief, /- \*\*대담 상태:\*\* 대담 완료 \(`aligned`\)/);
+      assert.doesNotMatch(alignedBrief, /> \*\*대담 필요:\*\*/);
+
+      // Invalid dialogue value rejected
+      map.items[1].dialogue = 'draft';
+      writeJson(mapPath, map);
+      assert.throws(() => checkDesignMap(root), /dialogue: must be one of needed, aligned/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('design-map brief', () => {

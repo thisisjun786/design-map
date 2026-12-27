@@ -15,6 +15,7 @@ import {
   DECISIONS_VERSION,
   DECISION_KINDS,
   DEFAULT_POLICY,
+  DIALOGUES,
   DesignMapError,
   ENGINE_GROUPS,
   KINDS,
@@ -274,6 +275,9 @@ export function checkDesignMap(
       if (!STATUSES.includes(item.status)) {
         errors.push(`${label}.status: must be one of ${STATUSES.join(', ')}`);
       }
+      if (item.dialogue !== undefined && !DIALOGUES.includes(item.dialogue)) {
+        errors.push(`${label}.dialogue: must be one of ${DIALOGUES.join(', ')}`);
+      }
 
       const eng = engineMap.get(item.engine);
       if (!eng) {
@@ -460,6 +464,13 @@ export function checkDesignMap(
             for (const iid of entry.item_ids) {
               if (!itemIds.has(iid)) {
                 errors.push(`${label}.item_ids: unknown item id "${iid}"`);
+              } else if (entry.kind === 'gate') {
+                const target = map.items.find((x) => x.id === iid);
+                if (target?.dialogue === 'aligned') {
+                  errors.push(
+                    `item(${iid}).dialogue: cannot be "aligned" while open gate "${entry.id}" references it`,
+                  );
+                }
               }
             }
           }

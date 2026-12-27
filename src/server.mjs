@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { buildBundle } from './build.mjs';
 import { isValidProjectId, loadRegistry, resolveDataDir } from './projects.mjs';
-import { STATUSES, loadDesignMap } from './schema.mjs';
+import { STATUSES, effectiveDialogue, loadDesignMap } from './schema.mjs';
 
 const UI_TEMPLATE_PATH = fileURLToPath(new URL('./ui.html', import.meta.url));
 
@@ -40,6 +40,7 @@ function summarizeProject(project) {
 
     const counts = {
       total: items.length,
+      dialogue_needed: 0,
       shallow: 0,
       in_progress: 0,
       planned: 0,
@@ -49,6 +50,7 @@ function summarizeProject(project) {
 
     for (const item of items) {
       if (STATUSES.includes(item?.status)) counts[item.status]++;
+      if (effectiveDialogue(item, decisions) === 'needed') counts.dialogue_needed++;
     }
     for (const entry of decisions) {
       if (entry?.kind === 'gate') counts.gate++;

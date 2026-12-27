@@ -1,22 +1,26 @@
 import {
+  DIALOGUE_LABEL,
   DesignMapError,
   KIND_LABEL,
   STATUSES,
   STATUS_LABEL,
   TIER_LABEL,
   collectLinkedDecisions,
+  effectiveDialogue,
   loadDesignMap,
 } from './schema.mjs';
 
 export function formatBrief(item, { engine, evidenceMap = new Map(), decisionsEntries = [], format = 'issue' }) {
   const engineName = engine?.name ?? item.engine;
   const linked = collectLinkedDecisions(item, decisionsEntries);
+  const dialogue = effectiveDialogue(item, decisionsEntries);
 
   const lines = [
     `# [${engineName} · ${item.tier}] ${item.title}`,
     '',
     `- **ID:** \`${item.id}\` (${KIND_LABEL[item.kind] ?? item.kind})`,
-    `- **상태:** ${STATUS_LABEL[item.status] ?? item.status} (\`${item.status}\`)`,
+    `- **대담 상태:** ${DIALOGUE_LABEL[dialogue] ?? dialogue} (\`${dialogue}\`)`,
+    `- **코드 상태:** ${STATUS_LABEL[item.status] ?? item.status} (\`${item.status}\`)`,
     `- **우선순위:** ${TIER_LABEL[item.tier] ?? item.tier}`,
     `- **대상 저장소:** \`${item.target_repo}\``,
     `- **관련 ADR:** ${item.adrs.length ? item.adrs.map((n) => `ADR ${n}`).join(', ') : '-'}`,
@@ -26,6 +30,14 @@ export function formatBrief(item, { engine, evidenceMap = new Map(), decisionsEn
 
   if (item.proof) {
     lines.push(`- **검증 커밋:** \`${item.proof.commit}\` (${item.proof.checked_at}) — ${item.proof.evidence}`);
+  }
+
+  if (dialogue === 'needed') {
+    lines.push(
+      '',
+      '> [!WARNING]',
+      '> **대담 필요:** 이 항목은 아직 소유자와 합의되지 않은 결정(또는 열린 확인 게이트)이 남아 있습니다. 코드 구현 전에 소유자와 대담을 먼저 끝내세요.',
+    );
   }
 
   lines.push('', '## 장면 (Why)', '', item.scene);
@@ -120,19 +132,22 @@ export function renderBrief(id, { root = process.cwd(), format = 'issue' } = {})
 }
 
 export function listSummary(root = process.cwd()) {
-  const { map } = loadDesignMap(root);
+  const { map, decisions } = loadDesignMap(root);
+  const entries = decisions.entries ?? [];
   const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+  let dialogueNeeded = 0;
   for (const item of map.items) {
     if (item.status in counts) counts[item.status]++;
+    if (effectiveDialogue(item, entries) === 'needed') dialogueNeeded++;
   }
   const mechanisms = map.items.filter((x) => x.kind === 'mechanism').length;
   const pillars = map.items.filter((x) => x.kind === 'pillar').length;
-  const rows = map.items.map(
-    (x) =>
-      `${x.tier} | ${x.status.padEnd(11)} | ${x.kind.padEnd(9)} | ${x.id.padEnd(32)} | ${x.title}`,
-  );
+  const rows = map.items.map((x) => {
+    const dlg = effectiveDialogue(x, entries);
+    return `${x.tier} | ${dlg.padEnd(7)} | ${x.status.padEnd(11)} | ${x.kind.padEnd(9)} | ${x.id.padEnd(32)} | ${x.title}`;
+  });
   return [
-    `[${map.project.name}] 총 ${map.items.length}건 (모듈 ${mechanisms} · 횡단 원칙 ${pillars}) · 겉핥기 ${counts.shallow} · 진행 중 ${counts.in_progress} · 설계 전 ${counts.planned} · 검증됨 ${counts.verified}`,
+    `[${map.project.name}] 총 ${map.items.length}건 (모듈 ${mechanisms} · 횡단 원칙 ${pillars}) · 대담 필요 ${dialogueNeeded} · 겉핥기 ${counts.shallow} · 구현 중 ${counts.in_progress} · 구현 전 ${counts.planned} · 검증됨 ${counts.verified}`,
     ...rows,
   ].join('\n');
 }
