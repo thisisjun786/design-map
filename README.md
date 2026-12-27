@@ -157,6 +157,7 @@ jobs:
 design-map init    [--dir <path>] [--name <name>] [--repo <owner/repo>] [--workspace cargo|npm|none] [--force]
 design-map check   [--dir <path>] [--check-doc] [--doc <path>]
 design-map brief   [id] [--dir <path>] [--list] [--agent | --issue]
+design-map issue   open <id> [--dir <path>] [--dry-run] [--doc <path>]
 design-map build   [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
 design-map project add <repo-dir> [--data <dir>] [--id <id>] [--name <name>]
 design-map project list [--data <dir>]

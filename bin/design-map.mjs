@@ -5,6 +5,7 @@ import { initDesignMap } from '../src/init.mjs';
 import { checkDesignMap } from '../src/check.mjs';
 import { listSummary, renderBrief } from '../src/brief.mjs';
 import { buildSite } from '../src/build.mjs';
+import { openIssue } from '../src/issue.mjs';
 import { addProject, listProjects, removeProject } from '../src/projects.mjs';
 import { startServer } from '../src/server.mjs';
 
@@ -25,6 +26,9 @@ Commands:
 
   brief    [id] [--dir <path>] [--list] [--agent | --issue]
            Print item summary (--list) or anti-shallow Markdown brief for an agent or GitHub issue.
+
+  issue    open <id> [--dir <path>] [--dry-run] [--doc <path>]
+           Open a GitHub issue for an aligned item on start and link its number in map.json (idempotent).
 
   build    [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
            Build static 2-tab web viewer (index.html + bundle.json) and optional docs/DESIGN-MAP.md.
@@ -145,6 +149,26 @@ async function main() {
       }
       const format = flags.agent ? 'agent' : 'issue';
       console.log(renderBrief(itemId, { root: dir, format }));
+      return;
+    }
+    case 'issue': {
+      const sub = positional[1];
+      if (sub !== 'open' || !positional[2]) {
+        throw new Error('Usage: design-map issue open <id> [--dir <path>] [--dry-run] [--doc <path>]');
+      }
+      const res = openIssue(positional[2], {
+        root: dir,
+        dryRun: Boolean(flags['dry-run']),
+        docPath: flags.doc ?? 'docs/DESIGN-MAP.md',
+      });
+      if (res.status === 'existing') {
+        console.log(`Already linked (${res.id}): ${res.urls.join(', ')}`);
+      } else if (res.status === 'dry_run') {
+        console.log(`Repo: ${res.repo}\nTitle: ${res.title}\n\n${res.body}`);
+      } else {
+        console.log(`Opened #${res.issue} for ${res.id} -> ${res.url}`);
+        console.log(`  linked in .design-map/map.json${res.docSynced ? ' (doc synced)' : ''}`);
+      }
       return;
     }
     case 'build': {

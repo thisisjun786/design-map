@@ -15,6 +15,7 @@
     "./check": "./src/check.mjs",
     "./brief": "./src/brief.mjs",
     "./build": "./src/build.mjs",
+    "./issue": "./src/issue.mjs",
     "./init": "./src/init.mjs",
     "./projects": "./src/projects.mjs",
     "./server": "./src/server.mjs",

@@ -11,6 +11,7 @@ import { REUSABLE_WORKFLOW_PIN, initDesignMap } from '../src/init.mjs';
 import { checkDesignMap } from '../src/check.mjs';
 import { listSummary, renderBrief } from '../src/brief.mjs';
 import { buildSite } from '../src/build.mjs';
+import { openIssue } from '../src/issue.mjs';
 import { DEFAULT_POLICY, DesignMapError } from '../src/schema.mjs';
 
 const BIN_PATH = fileURLToPath(new URL('../bin/design-map.mjs', import.meta.url));
@@ -595,6 +596,58 @@ describe('design-map evidence takeaway / avoid', () => {
   });
 });
 
+describe('design-map issue open', () => {
+  it('blocks needed items, creates and links once on aligned items, and stays idempotent', () => {
+    const root = createValidRepo();
+    try {
+      // runtime/turn-drain has an open gate -> blocked
+      assert.throws(
+        () => openIssue('runtime/turn-drain', { root }),
+        /dialogue is still needed/,
+      );
+
+      // boundaries/strict-check is aligned with no issue yet -> dry-run works
+      const dry = openIssue('boundaries/strict-check', { root, dryRun: true });
+      assert.equal(dry.status, 'dry_run');
+      assert.match(dry.title, /\[Boundaries · P1\]/);
+
+      // Mock gh issue create -> links #77 into map.json and syncs doc
+      buildSite(root, { outDir: 'dist', writeDoc: true });
+      let calls = 0;
+      const created = openIssue('boundaries/strict-check', {
+        root,
+        runGh: ({ repo, title, body }) => {
+          calls++;
+          assert.equal(repo, 'org/demo-app');
+          assert.match(title, /\[Boundaries · P1\]/);
+          assert.match(body, /## Done when/);
+          return 'https://github.com/org/demo-app/issues/77\n';
+        },
+      });
+      assert.equal(created.status, 'created');
+      assert.equal(created.issue, 77);
+      assert.equal(created.docSynced, true);
+      assert.equal(calls, 1);
+
+      const savedMap = JSON.parse(readFileSync(join(root, '.design-map/map.json'), 'utf8'));
+      assert.deepEqual(savedMap.items[1].issues, [77]);
+      assert.equal(checkDesignMap(root, { checkDoc: true }).docChecked, true);
+
+      // Second call is idempotent and does not invoke gh again
+      const again = openIssue('boundaries/strict-check', {
+        root,
+        runGh: () => {
+          throw new Error('should not call gh twice');
+        },
+      });
+      assert.equal(again.status, 'existing');
+      assert.deepEqual(again.issues, [77]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('design-map brief', () => {
   it('renders list summary and anti-shallow --agent / --issue briefs with inlined evidence', () => {
     const root = createValidRepo();
@@ -681,6 +734,13 @@ describe('design-map build & CLI', () => {
         { encoding: 'utf8' },
       );
       assert.match(briefOut, /Pre-Code Gate/);
+
+      const dryIssueOut = execFileSync(
+        process.execPath,
+        [BIN_PATH, 'issue', 'open', 'core/bootstrap-guard', '--dir', root, '--dry-run'],
+        { encoding: 'utf8' },
+      );
+      assert.match(dryIssueOut, /Title: \[Core · P0\]/);
 
       execFileSync(
         process.execPath,

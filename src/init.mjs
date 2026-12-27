@@ -84,8 +84,8 @@ This repository treats \`.design-map/\` as the single source of truth for archit
    - \`scene\` <= 140 chars
    - \`must_keep\`, \`not_enough\`, \`done_when\` bullets <= 110 chars
    - \`current_gap\` and decision lines <= 160 chars
-4. **Anti-shallow Pre-Code Gate:** Before coding any mapped item, run \`design-map brief <id> --agent\`, produce the 1:1 mapping table against \`live_paths\`, answer every \`not_enough\` failure mode, and write red \`(test)\` cases first.
-5. **Proof required for \`verified\`:** Never mark an item \`verified\` without \`proof: { commit, checked_at, evidence }\`.
+4. **Anti-shallow Pre-Code Gate:** Before coding any mapped item, confirm \`dialogue\` is \`aligned\` (never code while \`needed\` or an open gate exists), open or reuse its tracking issue with \`design-map issue open <id>\`, run \`design-map brief <id> --agent\`, produce the 1:1 mapping table against \`live_paths\`, answer every \`not_enough\` failure mode, and write red \`(test)\` cases first.
+5. **Proof required for \`verified\` (never delete completed cards):** When a PR closes the issue (\`Closes #<n>\`), keep the card permanently and promote it to \`verified\` with \`proof: { commit, checked_at, evidence }\`.
 6. **Zero drift:** Every \`live_paths\` entry must exist in the repository. Cargo workspaces must cover every workspace member in \`engines[].live_paths\`.
 ${rustRules}
 ## AGENTS.md Snippet
