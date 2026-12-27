@@ -10,6 +10,7 @@ import {
   collectLinkedDecisions,
   effectiveDialogue,
   loadDesignMap,
+  milestoneLabel,
   writeFileAtomic,
 } from './schema.mjs';
 
@@ -19,9 +20,16 @@ function escapeMdCell(value) {
   return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
 
+function milestonesFor(map) {
+  if (map.milestones !== undefined) return map.milestones;
+  const versions = new Set(map.items.map(item => item.milestone).filter(Boolean));
+  return Array.from(versions, id => ({ id, label: id }));
+}
+
 export function buildBundle(loaded) {
   const { map, decisions, evidence } = loaded;
   const decisionsEntries = decisions.entries ?? [];
+  const milestones = milestonesFor(map);
 
   const items = map.items.map((item) => {
     const evidenceDetails = item.evidence
@@ -40,6 +48,7 @@ export function buildBundle(loaded) {
     project: map.project,
     policy: map.policy,
     engines: map.engines,
+    ...(milestones.length && { milestones }),
     items,
     decisions: decisionsEntries,
   };
@@ -50,10 +59,21 @@ export function renderDesignMapDoc(loaded) {
   const entries = decisions.entries ?? [];
 
   const statusCounts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+  const milestones = new Map(milestonesFor(map).map(m => [
+    m.id, { name: milestoneLabel(m), note: m.note, verified: 0, total: 0 },
+  ]));
   let dialogueNeeded = 0;
   for (const item of map.items) {
     if (item.status in statusCounts) statusCounts[item.status]++;
     if (effectiveDialogue(item, entries) === 'needed') dialogueNeeded++;
+    if (milestones.size) {
+      if (!item.milestone && !milestones.has(undefined)) {
+        milestones.set(undefined, { name: 'Unassigned', verified: 0, total: 0 });
+      }
+      const row = milestones.get(item.milestone);
+      row.total++;
+      if (item.status === 'verified') row.verified++;
+    }
   }
 
   const lines = [
@@ -79,6 +99,15 @@ export function renderDesignMapDoc(loaded) {
     );
   }
 
+  if (milestones.size) {
+    lines.push('', '## Status by Milestone', '',
+      '| Milestone | Verified / Total | Remaining | Note |',
+      '| --- | ---: | ---: | --- |');
+    for (const { name, verified, total, note } of milestones.values()) {
+      lines.push(`| ${escapeMdCell(name)} | ${verified} / ${total} | ${total - verified} | ${escapeMdCell(note)} |`);
+    }
+  }
+
   const orderedEngines = [
     ...map.engines.filter((e) => e.group === 'module'),
     ...map.engines.filter((e) => e.group === 'pillar'),
@@ -100,14 +129,16 @@ export function renderDesignMapDoc(loaded) {
     }
     lines.push(
       '',
-      '| ID | Tier | Dialogue | Code Status | Title | Focus |',
-      '| --- | --- | --- | --- | --- | --- |',
+      `| ID | Tier | Dialogue | Code Status |${milestones.size ? ' Milestone |' : ''} Title | Focus |`,
+      `| --- | --- | --- | --- | --- | --- |${milestones.size ? ' --- |' : ''}`,
     );
     for (const item of engineItems) {
       const dlg = effectiveDialogue(item, entries);
       const focus = item.status === 'shallow' && item.current_gap ? item.current_gap : item.scene;
+      const release = item.milestone ? milestones.get(item.milestone).name : '—';
+      const cell = milestones.size ? ` ${escapeMdCell(release)} |` : '';
       lines.push(
-        `| \`${escapeMdCell(item.id)}\` | ${item.tier} | ${DIALOGUE_LABEL[dlg]} | \`${item.status}\` | ${escapeMdCell(item.title)} | ${escapeMdCell(focus)} |`,
+        `| \`${escapeMdCell(item.id)}\` | ${item.tier} | ${DIALOGUE_LABEL[dlg]} | \`${item.status}\` |${cell} ${escapeMdCell(item.title)} | ${escapeMdCell(focus)} |`,
       );
     }
   }

@@ -8,10 +8,15 @@ import {
   collectLinkedDecisions,
   effectiveDialogue,
   loadDesignMap,
+  milestoneLabel,
 } from './schema.mjs';
 
-export function formatBrief(item, { engine, evidenceMap = new Map(), decisionsEntries = [], format = 'issue' }) {
+export function formatBrief(item, { engine, milestones = [], evidenceMap = new Map(), decisionsEntries = [], format = 'issue' }) {
   const engineName = engine?.name ?? item.engine;
+  const milestone = milestones.find(m => m.id === item.milestone);
+  const release = milestone
+    ? `${milestoneLabel(milestone)} (\`${milestone.id}\`)${milestone.note ? ` — ${milestone.note}` : ''}`
+    : item.milestone;
   const linked = collectLinkedDecisions(item, decisionsEntries);
   const dialogue = effectiveDialogue(item, decisionsEntries);
 
@@ -22,6 +27,7 @@ export function formatBrief(item, { engine, evidenceMap = new Map(), decisionsEn
     `- **대담 상태:** ${DIALOGUE_LABEL[dialogue] ?? dialogue} (\`${dialogue}\`)`,
     `- **코드 상태:** ${STATUS_LABEL[item.status] ?? item.status} (\`${item.status}\`)`,
     `- **우선순위:** ${TIER_LABEL[item.tier] ?? item.tier}`,
+    ...(release ? [`- **마일스톤:** ${release}`] : []),
     `- **대상 저장소:** \`${item.target_repo}\``,
     `- **관련 ADR:** ${item.adrs.length ? item.adrs.map((n) => `ADR ${n}`).join(', ') : '-'}`,
     `- **외부 레퍼런스:** ${item.refs.length ? item.refs.join(', ') : '-'}`,
@@ -125,6 +131,7 @@ export function renderBrief(id, { root = process.cwd(), format = 'issue' } = {})
   const engine = map.engines.find((e) => e.id === item.engine);
   return formatBrief(item, {
     engine,
+    milestones: map.milestones,
     evidenceMap: evidence,
     decisionsEntries: decisions.entries ?? [],
     format,

@@ -87,6 +87,7 @@ This repository treats \`.design-map/\` as the single source of truth for archit
 4. **Anti-shallow Pre-Code Gate:** Before coding any mapped item, confirm \`dialogue\` is \`aligned\` (never code while \`needed\` or an open gate exists), open or reuse its tracking issue with \`design-map issue open <id>\`, run \`design-map brief <id> --agent\`, produce the 1:1 mapping table against \`live_paths\`, answer every \`not_enough\` failure mode, and write red \`(test)\` cases first.
 5. **Proof required for \`verified\` (never delete completed cards):** When a PR closes the issue (\`Closes #<n>\`), keep the card permanently and promote it to \`verified\` with \`proof: { commit, checked_at, evidence }\`.
 6. **Zero drift:** Every \`live_paths\` entry must exist in the repository. Cargo workspaces must cover every workspace member in \`engines[].live_paths\`.
+7. **Release planning:** Set each item's \`milestone\` to a declared milestone ID. Set \`github_milestone\` on the milestone when GitHub uses a different title.
 ${rustRules}
 ## AGENTS.md Snippet
 
@@ -163,8 +164,10 @@ export function initDesignMap(
       name: projectName,
       repo: projectRepo,
       workspace: chosenWorkspace,
+      issue_language: 'en',
     },
     policy: { ...DEFAULT_POLICY },
+    milestones: [{ id: 'first-release', label: '첫 출시' }],
     engines: [
       {
         id: 'core',
@@ -188,6 +191,7 @@ export function initDesignMap(
     items: [
       {
         id: 'core/bootstrap-guard',
+        milestone: 'first-release',
         kind: 'mechanism',
         tier: 'P0',
         engine: 'core',

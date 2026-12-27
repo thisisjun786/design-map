@@ -93,8 +93,9 @@ export const PRIVATE_RE = new RegExp(
   'i',
 );
 
-export const ALLOWED_MAP_KEYS = new Set(['version', 'project', 'policy', 'engines', 'items']);
-export const ALLOWED_PROJECT_KEYS = new Set(['id', 'name', 'repo', 'workspace']);
+export const ALLOWED_MAP_KEYS = new Set(['version', 'project', 'policy', 'engines', 'milestones', 'items']);
+export const ALLOWED_PROJECT_KEYS = new Set(['id', 'name', 'repo', 'workspace', 'issue_language']);
+export const ALLOWED_MILESTONE_KEYS = new Set(['id', 'label', 'version', 'note', 'github_milestone']);
 export const ALLOWED_POLICY_KEYS = new Set([
   'max_scene_chars',
   'max_bullet_chars',
@@ -118,6 +119,8 @@ export const ALLOWED_ITEM_KEYS = new Set([
   'tier',
   'engine',
   'title',
+  'en_title',
+  'milestone',
   'refs',
   'adrs',
   'status',
@@ -158,6 +161,10 @@ export const ALLOWED_EVIDENCE_KEYS = new Set([
   'limit',
   'url',
 ]);
+
+export function milestoneLabel({ version, label }) {
+  return version && !label.includes(version) ? `${version} · ${label}` : label;
+}
 
 export class DesignMapError extends Error {
   constructor(message, { code = 'DESIGN_MAP_ERROR', issues = [] } = {}) {

@@ -8,6 +8,7 @@ import {
   ALLOWED_EVIDENCE_KEYS,
   ALLOWED_ITEM_KEYS,
   ALLOWED_MAP_KEYS,
+  ALLOWED_MILESTONE_KEYS,
   ALLOWED_POLICY_KEYS,
   ALLOWED_PROJECT_KEYS,
   ALLOWED_PROOF_KEYS,
@@ -36,6 +37,8 @@ const COMMIT_RE = /^[0-9a-f]{7,40}$/;
 const SLUG_RE = /^[a-z][a-z0-9-]*$/;
 const ITEM_ID_RE = /^[a-z0-9-]+\/[a-z0-9-]+$/;
 const ENTRY_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
+const MILESTONE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/;
+const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const ADR_RE = /^\d{4}$/;
 const URL_RE = /^https?:\/\/\S+$/i;
 
@@ -100,6 +103,34 @@ function isMemberCovered(member, normalizedLivePaths) {
   );
 }
 
+function checkMilestones(milestones, errors) {
+  if (milestones === undefined) return null;
+  const ids = new Set();
+  if (!Array.isArray(milestones)) {
+    errors.push('map.json.milestones: must be an array');
+    return ids;
+  }
+  for (const [index, entry] of milestones.entries()) {
+    const path = 'map.json.milestones[' + index + ']';
+    if (!isPlainObject(entry)) {
+      errors.push(path + ': must be an object');
+      continue;
+    }
+    checkAllowedKeys(entry, ALLOWED_MILESTONE_KEYS, path, errors);
+    checkText(entry.id, 80, path + '.id', errors);
+    if (typeof entry.id === 'string') {
+      if (!MILESTONE_ID_RE.test(entry.id)) errors.push(path + '.id: invalid milestone ID');
+      if (ids.has(entry.id)) errors.push(path + '.id: duplicate milestone ID "' + entry.id + '"');
+      ids.add(entry.id);
+    }
+    checkText(entry.label, 80, path + '.label', errors);
+    if (entry.version !== undefined) checkText(entry.version, 80, path + '.version', errors);
+    if (entry.note !== undefined) checkText(entry.note, 400, path + '.note', errors);
+    if (entry.github_milestone !== undefined) checkText(entry.github_milestone, 256, path + '.github_milestone', errors);
+  }
+  return ids;
+}
+
 export function checkDesignMap(repoDir = process.cwd(), options) {
   return checkLoadedDesignMap(loadDesignMap(repoDir), options);
 }
@@ -134,6 +165,9 @@ export function checkLoadedDesignMap(
     }
     checkText(map.project.name, 60, 'map.json.project.name', errors);
     checkText(map.project.repo, 120, 'map.json.project.repo', errors);
+    if (map.project.issue_language !== undefined && !['en', 'ko'].includes(map.project.issue_language)) {
+      errors.push('map.json.project.issue_language: must be "en" or "ko"');
+    }
     if (map.project.workspace !== undefined) {
       if (!WORKSPACES.includes(map.project.workspace)) {
         errors.push(`map.json.project.workspace: must be one of ${WORKSPACES.join(', ')}`);
@@ -249,6 +283,7 @@ export function checkLoadedDesignMap(
   }
 
   // Validate items
+  const milestoneIds = checkMilestones(map.milestones, errors);
   const itemIds = new Set();
   if (!Array.isArray(map.items)) {
     errors.push('map.json.items: must be an array');
@@ -293,6 +328,23 @@ export function checkLoadedDesignMap(
       }
 
       checkText(item.title, 60, `${label}.title`, errors);
+      if (item.en_title !== undefined) {
+        checkText(item.en_title, 256, label + '.en_title', errors);
+        if (typeof item.en_title === 'string' && /[\r\n\p{Script=Hangul}]/u.test(item.en_title)) {
+          errors.push(label + '.en_title: expected a single English title');
+        }
+      }
+      if (milestoneIds && item.milestone === undefined) {
+        errors.push(label + '.milestone: required when map.json.milestones is declared');
+      } else if (item.milestone !== undefined) {
+        const field = label + '.milestone';
+        checkText(item.milestone, 80, field, errors);
+        if (milestoneIds) {
+          if (!milestoneIds.has(item.milestone)) errors.push(field + ': unknown milestone ID');
+        } else if (typeof item.milestone === 'string' && !VERSION_RE.test(item.milestone)) {
+          errors.push(field + ': expected a version such as 0.0.1 or a declared milestone ID');
+        }
+      }
       checkText(item.scene, policy.max_scene_chars, `${label}.scene`, errors);
 
       if (item.status !== 'verified') {
