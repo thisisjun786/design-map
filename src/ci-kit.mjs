@@ -333,6 +333,170 @@ export function judgeAutoRevert({
   };
 }
 
+const CODEX_REVIEW_STATE_RE = /<!--\s*codex-review-state:v1\s+([\s\S]*?)\s*-->/g;
+const EMPTY_REVIEW_STATE = Object.freeze({
+  found: false,
+  codeReview: null,
+  securityReview: null,
+  commentUrl: null,
+});
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getCommentTimestamp(comment) {
+  const raw = comment?.updated_at ?? comment?.created_at ?? comment?.updatedAt ?? comment?.createdAt;
+  if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function parseCodexReviewState(issueComments, botLogin = 'chatgpt-codex-connector[bot]') {
+  if (!Array.isArray(issueComments) || issueComments.length === 0) {
+    return { ...EMPTY_REVIEW_STATE };
+  }
+  const targetLogin = String(botLogin ?? '').trim().toLowerCase();
+  if (!targetLogin) {
+    return { ...EMPTY_REVIEW_STATE };
+  }
+
+  const candidates = [];
+  for (let i = 0; i < issueComments.length; i++) {
+    const comment = issueComments[i];
+    const login = String(comment?.user?.login ?? comment?.author?.login ?? '')
+      .trim()
+      .toLowerCase();
+    if (login !== targetLogin) continue;
+    const body = typeof comment?.body === 'string' ? comment.body : '';
+    const matches = [...body.matchAll(CODEX_REVIEW_STATE_RE)];
+    if (matches.length === 0) continue;
+    candidates.push({
+      index: i,
+      timestamp: getCommentTimestamp(comment),
+      rawJson: matches[matches.length - 1][1],
+      commentUrl: comment?.html_url ?? comment?.url ?? null,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return { ...EMPTY_REVIEW_STATE };
+  }
+
+  const allHaveTimestamps = candidates.every((c) => c.timestamp !== null);
+  candidates.sort((a, b) => {
+    if (allHaveTimestamps && a.timestamp !== b.timestamp) {
+      return a.timestamp - b.timestamp;
+    }
+    return a.index - b.index;
+  });
+
+  const latest = candidates[candidates.length - 1];
+  try {
+    const parsed = JSON.parse(latest.rawJson);
+    if (!isPlainObject(parsed)) {
+      return { ...EMPTY_REVIEW_STATE };
+    }
+    const rawCodeReview = parsed.code_review ?? parsed.codeReview ?? null;
+    const rawSecurityReview = parsed.security_review ?? parsed.securityReview ?? null;
+    return {
+      found: true,
+      codeReview: isPlainObject(rawCodeReview) ? rawCodeReview : null,
+      securityReview: isPlainObject(rawSecurityReview) ? rawSecurityReview : null,
+      commentUrl:
+        typeof latest.commentUrl === 'string' && latest.commentUrl.length > 0
+          ? latest.commentUrl
+          : null,
+    };
+  } catch {
+    return { ...EMPTY_REVIEW_STATE };
+  }
+}
+
+export function evaluateReviewGate({
+  headSha,
+  labels = [],
+  skipLabel = 'skip-review-gate',
+  isDraft = false,
+  reviewState,
+  unresolvedThreads = 0,
+}) {
+  const normalizedHeadSha = String(headSha ?? '').trim();
+  const shortSha = normalizedHeadSha.slice(0, 7) || 'unknown';
+  const normalizedSkipLabel =
+    typeof skipLabel === 'string' && skipLabel.length > 0 ? skipLabel : 'skip-review-gate';
+
+  if (isDraft) {
+    return {
+      state: 'pass',
+      reason: 'Draft PR skipped; review gate enforces once ready for review.',
+    };
+  }
+
+  const labelNames = Array.isArray(labels)
+    ? labels
+        .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
+        .filter((name) => typeof name === 'string')
+    : [];
+
+  if (labelNames.includes(normalizedSkipLabel)) {
+    return {
+      state: 'pass',
+      reason: `Bypassed via "${normalizedSkipLabel}" label.`,
+    };
+  }
+
+  if (!reviewState || !reviewState.found || !reviewState.codeReview) {
+    return {
+      state: 'pending',
+      reason: `Waiting for automated review on ${shortSha}.`,
+    };
+  }
+
+  const cr = reviewState.codeReview;
+  if (!normalizedHeadSha || cr.commit_sha !== normalizedHeadSha) {
+    return {
+      state: 'pending',
+      reason: `Waiting for automated review on ${shortSha} (last reviewed ${(cr.commit_sha || 'none').slice(0, 7)}).`,
+    };
+  }
+
+  if (cr.status === 'failed') {
+    return {
+      state: 'fail',
+      reason: `Automated review failed on ${shortSha}; re-request review or add "${normalizedSkipLabel}".`,
+    };
+  }
+
+  if (cr.status !== 'completed') {
+    return {
+      state: 'pending',
+      reason: `Automated review in progress on ${shortSha} (status: ${cr.status || 'unknown'}).`,
+    };
+  }
+
+  const threadCount = Number(unresolvedThreads);
+  const unresolved = Number.isFinite(threadCount) && threadCount > 0 ? threadCount : 0;
+  if (unresolved > 0) {
+    return {
+      state: 'fail',
+      reason: `${unresolved} unresolved review thread(s) remain.`,
+    };
+  }
+
+  if (cr.has_unresolved_findings === true) {
+    return {
+      state: 'fail',
+      reason: `Automated review reported unresolved findings on ${shortSha}.`,
+    };
+  }
+
+  return {
+    state: 'pass',
+    reason: `Automated review completed on ${shortSha} with 0 unresolved threads.`,
+  };
+}
+
 function parseBoolFlag(value, defaultValue) {
   if (value === undefined || value === null || value === '') return defaultValue;
   if (typeof value === 'boolean') return value;
@@ -566,18 +730,71 @@ function runJudgeRevertCli(flags) {
   console.log(JSON.stringify(decision, null, 2));
 }
 
+// Exit codes for review-gate CLI:
+//   0 = pass    (review completed cleanly, draft PR, or bypassed via skip label)
+//   1 = fail    (review failed, unresolved review threads, unresolved findings, or CLI error)
+//   2 = pending (review not yet posted/completed for headSha; polling loop should wait)
+function runReviewGateCli(flags) {
+  const inputPath = typeof flags.input === 'string' ? flags.input.trim() : '';
+  const raw =
+    inputPath && inputPath !== '-'
+      ? readFileSync(resolve(inputPath), 'utf8')
+      : readFileSync(0, 'utf8');
+  const data = JSON.parse(raw);
+
+  const botLogin =
+    typeof data.botLogin === 'string' && data.botLogin.trim().length > 0
+      ? data.botLogin.trim()
+      : undefined;
+  const skipLabel =
+    typeof data.skipLabel === 'string' && data.skipLabel.trim().length > 0
+      ? data.skipLabel.trim()
+      : undefined;
+
+  const reviewState = parseCodexReviewState(data.issueComments, botLogin);
+  const decision = evaluateReviewGate({
+    headSha: data.headSha,
+    labels: data.labels,
+    skipLabel,
+    isDraft: Boolean(data.isDraft),
+    reviewState,
+    unresolvedThreads: data.unresolvedThreads,
+  });
+
+  console.log(
+    JSON.stringify(
+      {
+        state: decision.state,
+        reason: decision.reason,
+        reviewState,
+      },
+      null,
+      2,
+    ),
+  );
+
+  if (decision.state === 'pending') {
+    process.exitCode = 2;
+  } else if (decision.state === 'fail') {
+    process.exitCode = 1;
+  } else {
+    process.exitCode = 0;
+  }
+}
+
 function runCli(argv) {
   const { positional, flags } = parseCliArgs(argv);
   const cmd = positional[0];
   if (!cmd || flags.help || cmd === 'help') {
     console.log(
       [
-        'Usage: node src/ci-kit.mjs <verify-card|scope-canary|judge-revert> [options]',
+        'Usage: node src/ci-kit.mjs <verify-card|scope-canary|judge-revert|review-gate> [options]',
         '',
         'Subcommands:',
         '  verify-card   Run design-map check, irreversible-path scan, ratchet check, and render verify card',
         '  scope-canary  Detect merges whose classifier skipped a lane that later failed on main',
         '  judge-revert  Evaluate the 2-attempt repeat-failure gate for auto-revert',
+        '  review-gate   Evaluate automated review status and thread resolution (exit 0=pass, 1=fail, 2=pending)',
       ].join('\n'),
     );
     return;
@@ -593,8 +810,13 @@ function runCli(argv) {
     case 'judge-revert':
       runJudgeRevertCli(flags);
       return;
+    case 'review-gate':
+      runReviewGateCli(flags);
+      return;
     default:
-      throw new Error(`Unknown ci-kit command "${cmd}". Expected verify-card, scope-canary, or judge-revert.`);
+      throw new Error(
+        `Unknown ci-kit command "${cmd}". Expected verify-card, scope-canary, judge-revert, or review-gate.`,
+      );
   }
 }
 

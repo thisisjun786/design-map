@@ -93,13 +93,14 @@ docker exec design-map node bin/design-map.mjs project add /repos/<repo-name> --
 
 ## Reusable CI Kit
 
-`design-map` ships 5 reusable GitHub Actions workflows backed by zero-dependency helpers in `src/ci-kit.mjs` (`design-map/ci-kit`), hardened with 40-char SHA-pinned actions, `persist-credentials: false` on every checkout, and top-level `permissions: {}` with explicit job-level permissions.
+`design-map` ships 6 reusable GitHub Actions workflows backed by zero-dependency helpers in `src/ci-kit.mjs` (`design-map/ci-kit`), hardened with 40-char SHA-pinned actions, `persist-credentials: false` on every checkout, and top-level `permissions: {}` with explicit job-level permissions.
 
 | Workflow | Purpose |
 | --- | --- |
 | `.github/workflows/reusable-lint-workflows.yml` | Downloads SHA-256-verified `actionlint` v1.7.12 and `zizmor` v1.33.1 (`--offline --persona=regular --min-severity=medium`, configurable via `run_zizmor` and `zizmor_min_severity`), lints and audits all `.github/workflows/*.yml`, and writes both status rows to the step summary. |
 | `.github/workflows/reusable-design-map.yml` | Runs `design-map check` (with optional `--check-doc` sync verification) against any target directory and writes a step summary. |
 | `.github/workflows/reusable-verify-card.yml` | Combines `design-map check`, irreversible-path review advisories (`[!WARNING]`, defaulting to CI/policy tamper paths `.github/workflows/`, `.design-map/POLICY.md`, `deny.toml` plus schema/contract boundaries), and metric ratchets into a single step summary and sticky PR comment (`<!-- design-map-verify-card -->`). |
+| `.github/workflows/reusable-review-gate.yml` | Zero-secret, read-only (`contents: read`, `pull-requests: read`) PR check named `Automated review`. Polls until the automated review bot completes on the PR head SHA with 0 unresolved review threads and no unresolved findings, skips draft PRs, supports a configurable bypass label (`skip-review-gate`), and executes zero caller repository code. |
 | `.github/workflows/reusable-scope-canary.yml` | When a default-branch lane fails, inspects merged PRs in the red range against your path classifier and posts idempotent alerts (`<!-- design-map-scope-canary:<sha>:<lane> -->`) on missed PRs and an optional tracking issue. |
 | `.github/workflows/reusable-auto-revert.yml` | Enforces a 2-attempt repeat-failure gate: retries failed jobs once on attempt 1, and on confirmed repeat failure opens an `auto-revert/<short-sha>` revert PR (with `--auto --merge` when `GH_PAT` is provided, using transient per-command git auth without persisted credentials) or an idempotent manual-repair issue. Never reverts a revert commit. |
 

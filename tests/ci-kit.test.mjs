@@ -9,9 +9,11 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_IRREVERSIBLE_PREFIXES,
   evaluateRatchet,
+  evaluateReviewGate,
   findIrreversiblePaths,
   findScopeMisses,
   judgeAutoRevert,
+  parseCodexReviewState,
   parseIrreversiblePrefixes,
   renderScopeCanaryComment,
   renderVerifyCard,
@@ -493,5 +495,355 @@ console.log('docs=false');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('review-gate CLI returns exit 0 on pass, 1 on fail, and 2 on pending via --input and stdin', () => {
+    const root = makeTempDir();
+    try {
+      const headSha = 'abcdef1234567890abcdef1234567890abcdef12';
+      const passInput = join(root, 'review-pass.json');
+      writeFileSync(
+        passInput,
+        JSON.stringify({
+          headSha,
+          labels: [],
+          isDraft: false,
+          unresolvedThreads: 0,
+          issueComments: [
+            {
+              user: { login: 'chatgpt-codex-connector[bot]' },
+              html_url: 'https://github.com/org/repo/pull/1#issuecomment-100',
+              body: `Review summary\n<!-- codex-review-state:v1 ${JSON.stringify({
+                code_review: {
+                  commit_sha: headSha,
+                  status: 'completed',
+                  has_any_findings: true,
+                  has_unresolved_findings: false,
+                },
+              })} -->`,
+            },
+          ],
+        }),
+        'utf8',
+      );
+
+      const passRun = spawnSync(
+        process.execPath,
+        [CI_KIT_PATH, 'review-gate', '--input', passInput],
+        { encoding: 'utf8' },
+      );
+      assert.equal(passRun.status, 0);
+      const passJson = JSON.parse(passRun.stdout);
+      assert.equal(passJson.state, 'pass');
+      assert.match(passJson.reason, /abcdef1/);
+      assert.equal(passJson.reviewState.found, true);
+      assert.equal(
+        passJson.reviewState.commentUrl,
+        'https://github.com/org/repo/pull/1#issuecomment-100',
+      );
+
+      const pendingRun = spawnSync(process.execPath, [CI_KIT_PATH, 'review-gate'], {
+        input: JSON.stringify({
+          headSha,
+          labels: [],
+          isDraft: false,
+          unresolvedThreads: 0,
+          issueComments: [],
+        }),
+        encoding: 'utf8',
+      });
+      assert.equal(pendingRun.status, 2);
+      const pendingJson = JSON.parse(pendingRun.stdout);
+      assert.equal(pendingJson.state, 'pending');
+      assert.equal(pendingJson.reviewState.found, false);
+
+      const failRun = spawnSync(process.execPath, [CI_KIT_PATH, 'review-gate'], {
+        input: JSON.stringify({
+          headSha,
+          labels: [],
+          isDraft: false,
+          unresolvedThreads: 2,
+          issueComments: [
+            {
+              user: { login: 'chatgpt-codex-connector[bot]' },
+              body: `<!-- codex-review-state:v1 ${JSON.stringify({
+                code_review: {
+                  commit_sha: headSha,
+                  status: 'completed',
+                  has_any_findings: true,
+                  has_unresolved_findings: false,
+                },
+              })} -->`,
+            },
+          ],
+        }),
+        encoding: 'utf8',
+      });
+      assert.equal(failRun.status, 1);
+      const failJson = JSON.parse(failRun.stdout);
+      assert.equal(failJson.state, 'fail');
+      assert.match(failJson.reason, /2 unresolved review thread\(s\)/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ci-kit review gate parser and evaluator', () => {
+  const HEAD_SHA = '1234567890abcdef1234567890abcdef12345678';
+  const OLD_SHA = '9999999000000000111111112222222233333333';
+
+  it('parseCodexReviewState picks the latest bot state comment and ignores spoofed non-bot comments', () => {
+    const comments = [
+      {
+        user: { login: 'chatgpt-codex-connector[bot]' },
+        html_url: 'https://github.com/org/repo/pull/5#issuecomment-1',
+        created_at: '2026-01-01T00:00:00Z',
+        body: `<!-- codex-review-state:v1 ${JSON.stringify({
+          code_review: { commit_sha: OLD_SHA, status: 'completed', has_unresolved_findings: true },
+        })} -->`,
+      },
+      {
+        user: { login: 'random-contributor' },
+        html_url: 'https://github.com/org/repo/pull/5#issuecomment-2',
+        created_at: '2026-01-01T00:05:00Z',
+        body: `<!-- codex-review-state:v1 ${JSON.stringify({
+          code_review: { commit_sha: HEAD_SHA, status: 'completed', has_unresolved_findings: false },
+        })} -->`,
+      },
+      {
+        user: { login: 'chatgpt-codex-connector[bot]' },
+        html_url: 'https://github.com/org/repo/pull/5#issuecomment-3',
+        created_at: '2026-01-01T00:02:00Z',
+        body: `Updated status\n<!-- codex-review-state:v1 ${JSON.stringify({
+          code_review: {
+            commit_sha: HEAD_SHA,
+            status: 'completed',
+            has_any_findings: true,
+            has_unresolved_findings: false,
+          },
+          security_review: { commit_sha: HEAD_SHA, status: 'completed' },
+        })} -->`,
+      },
+    ];
+
+    const parsed = parseCodexReviewState(comments);
+    assert.deepEqual(parsed, {
+      found: true,
+      codeReview: {
+        commit_sha: HEAD_SHA,
+        status: 'completed',
+        has_any_findings: true,
+        has_unresolved_findings: false,
+      },
+      securityReview: { commit_sha: HEAD_SHA, status: 'completed' },
+      commentUrl: 'https://github.com/org/repo/pull/5#issuecomment-3',
+    });
+
+    // Respects custom botLogin
+    const spoofedOnly = parseCodexReviewState(comments, 'other-review-bot[bot]');
+    assert.deepEqual(spoofedOnly, {
+      found: false,
+      codeReview: null,
+      securityReview: null,
+      commentUrl: null,
+    });
+  });
+
+  it('parseCodexReviewState returns empty state on missing or malformed JSON without falling back to stale comments', () => {
+    assert.deepEqual(parseCodexReviewState([]), {
+      found: false,
+      codeReview: null,
+      securityReview: null,
+      commentUrl: null,
+    });
+    assert.deepEqual(parseCodexReviewState(null), {
+      found: false,
+      codeReview: null,
+      securityReview: null,
+      commentUrl: null,
+    });
+
+    const malformedLatest = [
+      {
+        user: { login: 'chatgpt-codex-connector[bot]' },
+        html_url: 'https://github.com/org/repo/pull/5#issuecomment-1',
+        body: `<!-- codex-review-state:v1 ${JSON.stringify({
+          code_review: { commit_sha: HEAD_SHA, status: 'completed', has_unresolved_findings: false },
+        })} -->`,
+      },
+      {
+        user: { login: 'chatgpt-codex-connector[bot]' },
+        html_url: 'https://github.com/org/repo/pull/5#issuecomment-2',
+        body: '<!-- codex-review-state:v1 {not-valid-json -->',
+      },
+    ];
+    assert.deepEqual(parseCodexReviewState(malformedLatest), {
+      found: false,
+      codeReview: null,
+      securityReview: null,
+      commentUrl: null,
+    });
+  });
+
+  it('evaluateReviewGate covers draft, skip label, missing, stale, in-progress, failed, unresolved threads, unresolved findings, and clean pass', () => {
+    // 1. Draft PR skips gate even when review failed
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        isDraft: true,
+        reviewState: { found: true, codeReview: { commit_sha: HEAD_SHA, status: 'failed' } },
+        unresolvedThreads: 5,
+      }),
+      {
+        state: 'pass',
+        reason: 'Draft PR skipped; review gate enforces once ready for review.',
+      },
+    );
+
+    // 2. Skip label bypasses gate (supports default and custom skipLabel)
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        labels: ['bug', 'skip-review-gate'],
+        reviewState: { found: false, codeReview: null },
+      }),
+      {
+        state: 'pass',
+        reason: 'Bypassed via "skip-review-gate" label.',
+      },
+    );
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        labels: [{ name: 'emergency-bypass' }],
+        skipLabel: 'emergency-bypass',
+        reviewState: { found: false, codeReview: null },
+      }),
+      {
+        state: 'pass',
+        reason: 'Bypassed via "emergency-bypass" label.',
+      },
+    );
+
+    // 3. Missing review state -> pending
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        reviewState: { found: false, codeReview: null },
+      }),
+      {
+        state: 'pending',
+        reason: 'Waiting for automated review on 1234567.',
+      },
+    );
+
+    // 4. Stale commit_sha -> pending
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        reviewState: {
+          found: true,
+          codeReview: { commit_sha: OLD_SHA, status: 'completed', has_unresolved_findings: false },
+        },
+      }),
+      {
+        state: 'pending',
+        reason: 'Waiting for automated review on 1234567 (last reviewed 9999999).',
+      },
+    );
+
+    // 5. In-progress status -> pending
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        reviewState: {
+          found: true,
+          codeReview: { commit_sha: HEAD_SHA, status: 'in_progress' },
+        },
+      }),
+      {
+        state: 'pending',
+        reason: 'Automated review in progress on 1234567 (status: in_progress).',
+      },
+    );
+
+    // 6. Failed status -> fail
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        reviewState: {
+          found: true,
+          codeReview: { commit_sha: HEAD_SHA, status: 'failed' },
+        },
+      }),
+      {
+        state: 'fail',
+        reason: 'Automated review failed on 1234567; re-request review or add "skip-review-gate".',
+      },
+    );
+
+    // 7. Completed + unresolved threads -> fail
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        unresolvedThreads: 3,
+        reviewState: {
+          found: true,
+          codeReview: {
+            commit_sha: HEAD_SHA,
+            status: 'completed',
+            has_any_findings: true,
+            has_unresolved_findings: false,
+          },
+        },
+      }),
+      {
+        state: 'fail',
+        reason: '3 unresolved review thread(s) remain.',
+      },
+    );
+
+    // 8. Completed + has_unresolved_findings: true -> fail
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        unresolvedThreads: 0,
+        reviewState: {
+          found: true,
+          codeReview: {
+            commit_sha: HEAD_SHA,
+            status: 'completed',
+            has_any_findings: true,
+            has_unresolved_findings: true,
+          },
+        },
+      }),
+      {
+        state: 'fail',
+        reason: 'Automated review reported unresolved findings on 1234567.',
+      },
+    );
+
+    // 9. Completed + has_any_findings: true + has_unresolved_findings: false + 0 unresolved threads -> pass
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        unresolvedThreads: 0,
+        reviewState: {
+          found: true,
+          codeReview: {
+            commit_sha: HEAD_SHA,
+            status: 'completed',
+            has_any_findings: true,
+            has_unresolved_findings: false,
+          },
+        },
+      }),
+      {
+        state: 'pass',
+        reason: 'Automated review completed on 1234567 with 0 unresolved threads.',
+      },
+    );
   });
 });
