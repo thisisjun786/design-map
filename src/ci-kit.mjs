@@ -418,6 +418,9 @@ export function evaluateReviewGate({
   labels = [],
   skipLabel = 'skip-review-gate',
   isDraft = false,
+  headRef = '',
+  authorLogin = '',
+  isSameRepo = false,
   reviewState,
   unresolvedThreads = 0,
 }) {
@@ -430,6 +433,19 @@ export function evaluateReviewGate({
     return {
       state: 'pass',
       reason: 'Draft PR skipped; review gate enforces once ready for review.',
+    };
+  }
+
+  const normalizedHeadRef = String(headRef ?? '').trim();
+  const normalizedAuthor = String(authorLogin ?? '').trim();
+  if (
+    Boolean(isSameRepo) &&
+    (normalizedAuthor === 'github-actions[bot]' || normalizedAuthor === 'github-actions') &&
+    (normalizedHeadRef.startsWith('revert/') || normalizedHeadRef.startsWith('auto-revert/'))
+  ) {
+    return {
+      state: 'pass',
+      reason: `Bypassed for automated repair PR (${normalizedHeadRef}).`,
     };
   }
 
@@ -757,6 +773,9 @@ function runReviewGateCli(flags) {
     labels: data.labels,
     skipLabel,
     isDraft: Boolean(data.isDraft),
+    headRef: data.headRef,
+    authorLogin: data.authorLogin,
+    isSameRepo: Boolean(data.isSameRepo),
     reviewState,
     unresolvedThreads: data.unresolvedThreads,
   });

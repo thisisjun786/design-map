@@ -89,6 +89,9 @@ jobs:
           CURRENT_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           SKIP_LABEL: ${{ inputs.skip_label }}
           TIMEOUT_SECONDS: ${{ inputs.timeout_seconds }}
           POLL_INTERVAL_SECONDS: ${{ inputs.poll_interval_seconds }}
@@ -235,6 +238,10 @@ jobs:
               --argjson labels "$PR_LABELS_JSON" \
               --arg skipLabel "$SKIP_LABEL" \
               --argjson isDraft "$PR_IS_DRAFT" \
+              --arg headRef "$PR_HEAD_REF" \
+              --arg authorLogin "$PR_AUTHOR" \
+              --arg headRepo "$PR_HEAD_REPO" \
+              --arg currentRepo "$CURRENT_REPO" \
               --slurpfile issueComments "$COMMENTS_FILE" \
               --argjson unresolvedThreads "$UNRESOLVED_THREADS" \
               --arg botLogin "$BOT_LOGIN" \
@@ -243,6 +250,9 @@ jobs:
                 labels: $labels,
                 skipLabel: $skipLabel,
                 isDraft: $isDraft,
+                headRef: $headRef,
+                authorLogin: $authorLogin,
+                isSameRepo: ($headRepo == $currentRepo),
                 issueComments: ($issueComments[0] // []),
                 unresolvedThreads: $unresolvedThreads,
                 botLogin: $botLogin

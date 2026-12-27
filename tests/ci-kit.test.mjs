@@ -845,5 +845,42 @@ describe('ci-kit review gate parser and evaluator', () => {
         reason: 'Automated review completed on 1234567 with 0 unresolved threads.',
       },
     );
+
+    // 10. Trusted same-repo bot revert PR -> pass immediately without blocking emergency recovery
+    assert.deepEqual(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        headRef: 'revert/aaaa-bbbb',
+        authorLogin: 'github-actions[bot]',
+        isSameRepo: true,
+        reviewState: { found: false, codeReview: null },
+      }),
+      {
+        state: 'pass',
+        reason: 'Bypassed for automated repair PR (revert/aaaa-bbbb).',
+      },
+    );
+
+    // 11. Fork or human revert branch -> does NOT bypass review gate
+    assert.equal(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        headRef: 'revert/aaaa-bbbb',
+        authorLogin: 'github-actions[bot]',
+        isSameRepo: false,
+        reviewState: { found: false, codeReview: null },
+      }).state,
+      'pending',
+    );
+    assert.equal(
+      evaluateReviewGate({
+        headSha: HEAD_SHA,
+        headRef: 'auto-revert/12345678',
+        authorLogin: 'some-human',
+        isSameRepo: true,
+        reviewState: { found: false, codeReview: null },
+      }).state,
+      'pending',
+    );
   });
 });
