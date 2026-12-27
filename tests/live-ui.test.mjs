@@ -33,6 +33,7 @@ class El {
   addEventListener(type, fn) { this.listeners[type] = fn; }
   set innerHTML(_) { this.content = { firstChild: new El() }; }
   set textContent(text) { this.kids = [text]; }
+  get lastChild() { return this.kids.at(-1); }
   get textContent() { return this.kids.map((k) => (typeof k === 'string' ? k : k.textContent)).join(''); }
 }
 
@@ -44,16 +45,22 @@ const bundleOf = (id, title, draft) => ({
   decisions: [{ id: 'd1', kind: 'decided', date: '2026-01-01', title: `결정 ${title}`, now: title, affects: [] }],
   ...(draft && { draft }),
 });
+const mapOf = (id, cards, milestones, draft = DRAFT) => {
+  const base = bundleOf(id, id, draft);
+  const items = cards.map(([key, milestone, more]) => ({ ...base.items[0], id: `core/${key}`, title: `카드-${key}`, ...(milestone && { milestone }), ...more }));
+  return { ...base, items, ...(milestones && { milestones }) };
+};
 const DRAFT = { baseCommit: 'abc1234', updatedAt: '2026-01-01T00:00:00.000Z' };
 
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 
-async function open({ down = false, hub = true, sse = true, search = '?project=alpha', hash = '' } = {}) {
+async function open({ down = false, hub = true, sse = true, search = '?project=alpha', hash = '', wide = false, bundles } = {}) {
   const app = { calls: [], sources: [], win: {}, doc: {}, projects: ['alpha', 'beta'], bundles: {}, down, gate: null };
   app.bundles = {
     alpha: { draft: bundleOf('alpha', '초안내용', DRAFT), main: bundleOf('alpha', '정식내용', DRAFT) },
     beta: { draft: bundleOf('beta', '베타초안', DRAFT), main: bundleOf('beta', '베타정식', DRAFT) },
   };
+  Object.assign(app.bundles, bundles);
   const ids = {};
   for (const [, id] of HTML.matchAll(/\bid="([\w-]+)"/g)) ids[id] = new El();
   ids.draft.hidden = true;
@@ -97,9 +104,10 @@ async function open({ down = false, hub = true, sse = true, search = '?project=a
     location,
     URLSearchParams,
     AbortSignal,
-    navigator: {},
+    navigator: { clipboard: { writeText: async (text) => { app.copied = text; } } },
+    setTimeout() {},
     history: { pushState: go, replaceState: go },
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    matchMedia: () => ({ matches: wide, addEventListener() {} }),
     addEventListener: (type, fn) => { app.win[type] = fn; },
     setInterval: (fn, ms) => { app.tick = fn; app.tickMs = ms; },
     fetch: async (url) => {
@@ -116,6 +124,11 @@ async function open({ down = false, hub = true, sse = true, search = '?project=a
     location,
     document,
     text: () => ids.view.textContent,
+    all: (cls, root = ids.view) => {
+      const walk = (n) => (n instanceof El ? [n, ...n.kids.flatMap(walk)] : []);
+      return walk(root).filter((n) => (n.attrs.class ?? '').split(' ').includes(cls));
+    },
+    press: (el) => app.click(el.attrs),
     pressed: () => views.find((v) => v.attrs['aria-pressed'] === 'true').dataset.view,
     notify: async () => { app.sources.at(-1).onmessage({ data: 'v' }); await settle(); },
     show: async (view) => {
@@ -278,5 +291,127 @@ describe('live draft UI', () => {
     assert.deepEqual(app.calls, []);
     await app.wait(1);
     assert.deepEqual(app.calls, ['./bundle.json']);
+  });
+});
+
+describe('milestones', () => {
+  const V1 = { id: 'v1.0+rc_1', label: '첫 공개', version: 'v1.0', note: '친구에게 공개' };
+  const V2 = { id: 'later', label: '확장' };
+  const cards = [
+    ['a', V1.id, { status: 'verified' }],
+    ['b', V1.id, { status: 'in_progress', tier: 'P1' }],
+    ['c', V2.id, { dialogue: 'needed' }],
+    ['d', undefined, {}],
+  ];
+  const start = (over = {}) => open({ bundles: { alpha: { draft: mapOf('alpha', cards, [V1, V2]), main: mapOf('alpha', cards.slice(0, 1), [V1]) } }, ...over });
+  const chips = (app) => app.all('ms').filter((n) => n.attrs.class.startsWith('chip'));
+  const chip = (app, name) => chips(app).find((n) => n.textContent.startsWith(name));
+  const active = (app) => chips(app).filter((n) => n.attrs['aria-current']).map((n) => n.textContent);
+  const shown = (app) => [...new Set(app.all('row').map((n) => n.attrs['data-row']).filter(Boolean))].map((id) => id.slice(5)).sort().join('');
+
+  it('leaves maps without milestones untouched', async () => {
+    const app = await open();
+    assert.deepEqual(app.all('ms'), []);
+    assert.doesNotMatch(app.text(), /마일스톤/);
+  });
+
+  it('shows progress in declaration order, badges, and filters combined with the existing ones', async () => {
+    const app = await start();
+    const progress = ['전체검증 1/4 · 남은 3', 'v1.0 · 첫 공개검증 1/2 · 남은 1', '확장검증 0/1 · 남은 1'];
+    assert.deepEqual(chips(app).map((n) => n.textContent), progress);
+    assert.equal(shown(app), 'abcd');
+    const badges = Object.fromEntries(app.all('row').map((n) => [n.attrs['data-row'], app.all('ms', n).map((b) => b.textContent).join()]));
+    assert.deepEqual(badges, { 'core/a': 'v1.0', 'core/b': 'v1.0', 'core/c': '확장', 'core/d': '' });
+
+    await app.press(chip(app, 'v1.0'));
+    assert.equal(app.location.hash, '#m=v1.0%2Brc_1');
+    assert.equal(shown(app), 'ab');
+    assert.deepEqual(active(app), [progress[1]]);
+    assert.match(app.text(), /친구에게 공개/);
+
+    await app.press(app.all('chip').find((n) => n.textContent.startsWith('P1')));
+    assert.equal(app.location.hash, '#uP1&m=v1.0%2Brc_1');
+    assert.equal(shown(app), 'b');
+    assert.deepEqual(chips(app).map((n) => n.textContent), progress);
+
+    await app.press(chip(app, '확장'));
+    assert.equal(shown(app), '');
+    assert.match(app.text(), /해당 항목 없음/);
+    await app.press(chip(app, '전체'));
+    assert.equal(app.location.hash, '#uP1');
+    assert.equal(shown(app), 'b');
+
+    for (const [hash, want] of [['#sverified&m=v1.0%2Brc_1', 'a'], ['#dneeded&m=later', 'c'], ['#ecore&m=later', 'c'], ['#m=v1.0+rc_1', 'ab'], ['#m=%E0%A4%A', 'abcd']]) {
+      assert.equal(shown(await start({ hash })), want, hash);
+    }
+  });
+
+  it('keeps the filter through detail navigation and puts the milestone in detail and copied briefs', async () => {
+    const app = await start({ hash: '#m=v1.0%2Brc_1' });
+    await app.press(app.all('row').find((n) => n.attrs['data-row'] === 'core/a'));
+    assert.match(app.text(), /마일스톤 v1\.0 · 첫 공개/);
+    assert.match(app.text(), /친구에게 공개/);
+    for (const btn of app.all('btn')) {
+      await btn.listeners.click();
+      assert.match(app.copied, /- \*\*마일스톤:\*\* v1\.0 · 첫 공개 \(`v1\.0\+rc_1`\) — 친구에게 공개\n/);
+    }
+    const pager = () => app.all('pager')[0].kids;
+    assert.deepEqual(pager().map((n) => n.textContent), ['카드-b']);
+    await app.press(pager()[0]);
+    assert.deepEqual(pager().map((n) => n.textContent), ['카드-a']);
+    await app.press(app.all('back', app.ids.bar)[0]);
+    assert.equal(shown(app), 'ab');
+
+    const plain = await start({ hash: '#xcore/d' });
+    await plain.all('btn')[0].listeners.click();
+    assert.doesNotMatch(plain.text() + plain.copied, /마일스톤/);
+
+    const wide = await start({ wide: true, hash: '#xcore/a&m=v1.0%2Brc_1' });
+    assert.equal(wide.ids.panel.hidden, false);
+    assert.equal(shown(wide), 'ab');
+  });
+
+  it('follows live version, assignment and deletion changes without losing the open detail', async () => {
+    const app = await start({ hash: '#m=v1.0%2Brc_1' });
+    const next = { ...V1, version: 'v1.1' };
+    app.bundles.alpha.draft = mapOf('alpha', [cards[0], ['b', V2.id, {}], cards[2], cards[3]], [next, V2]);
+    await app.notify();
+    assert.equal(shown(app), 'a');
+    assert.deepEqual(active(app), ['v1.1 · 첫 공개검증 1/1 · 남은 0']);
+    assert.equal(chip(app, '확장').textContent, '확장검증 0/2 · 남은 2');
+
+    await app.press(app.all('row')[0]);
+    app.bundles.alpha.draft = mapOf('alpha', [['a', V2.id, {}], ['b', V1.id, {}]], [next, V2]);
+    await app.notify();
+    assert.match(app.text(), /마일스톤 확장/);
+    assert.deepEqual(app.all('pager')[0].kids.map((n) => n.attrs.href), ['#xcore/b']);
+
+    app.bundles.alpha.draft = mapOf('alpha', [['b', V1.id, {}]], [next, V2]);
+    await app.notify();
+    assert.equal(shown(app), 'b');
+
+    app.bundles.alpha.draft = mapOf('alpha', [['b', undefined, {}], ['c', V2.id, {}]], [V2]);
+    await app.notify();
+    assert.equal(shown(app), 'bc');
+    assert.deepEqual(active(app), ['전체검증 0/2 · 남은 2']);
+
+    app.bundles.alpha.draft = mapOf('alpha', [['b']]);
+    await app.notify();
+    assert.deepEqual(app.all('ms'), []);
+    assert.equal(shown(app), 'b');
+  });
+
+  it('falls back to every card when the other view or project lacks the milestone', async () => {
+    const app = await start({ hash: '#m=later' });
+    assert.equal(shown(app), 'c');
+    await app.show('main');
+    assert.equal(shown(app), 'a');
+    assert.deepEqual(active(app), ['전체검증 1/1 · 남은 0']);
+    await app.show('draft');
+    assert.equal(shown(app), 'c');
+    await app.click({ href: '?project=beta', 'data-project': 'beta' });
+    assert.equal(app.location.hash, '');
+    assert.deepEqual(app.all('ms'), []);
+    assert.match(app.text(), /베타초안/);
   });
 });
