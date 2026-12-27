@@ -103,23 +103,26 @@ Paste this block into your repository's \`AGENTS.md\`:
 }
 
 function buildWorkflowYaml() {
-  return `name: Design Map Check
+  return `name: Design Map & Workflow Checks
 
 on:
   pull_request:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  # Tip: pin @main to an immutable 40-char commit SHA from thisisjun786/design-map.
+  lint-workflows:
+    uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@main
+
   design-map:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Validate .design-map and repo drift
-        run: npx --yes design-map check
+    uses: thisisjun786/design-map/.github/workflows/reusable-design-map.yml@main
+    with:
+      # Set check_doc: true once docs/DESIGN-MAP.md is generated via \`design-map build --write-doc\`.
+      check_doc: false
 `;
 }
 

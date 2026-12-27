@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-workflows:
+    uses: ./.github/workflows/reusable-lint-workflows.yml
+
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Validate deploy script syntax
+        run: bash -n deploy/install-core.sh
+
+      - name: Smoke-test CLI help
+        run: node bin/design-map.mjs --help
+
+  verify-card:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/reusable-verify-card.yml
+    with:
+      design_map_check: false
+      irreversible_prefixes: |
+        .github/workflows/
+        src/schema.mjs
+        compose.yaml
+        Dockerfile
+      post_pr_comment: true

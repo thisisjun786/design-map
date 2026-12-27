@@ -91,6 +91,57 @@ tailscale serve --bg --https=443 http://127.0.0.1:8796
 docker exec design-map node bin/design-map.mjs project add /repos/<repo-name> --data /data
 ```
 
+## Reusable CI Kit
+
+`design-map` ships 5 reusable GitHub Actions workflows backed by zero-dependency helpers in `src/ci-kit.mjs` (`design-map/ci-kit`), with every third-party action pinned to a 40-char commit SHA.
+
+| Workflow | Purpose |
+| --- | --- |
+| `.github/workflows/reusable-lint-workflows.yml` | Downloads `actionlint` v1.7.12, verifies its SHA-256 digest (`--strict`), lints all `.github/workflows/*.yml`, and writes a step summary. |
+| `.github/workflows/reusable-design-map.yml` | Runs `design-map check` (with optional `--check-doc` sync verification) against any target directory and writes a step summary. |
+| `.github/workflows/reusable-verify-card.yml` | Combines `design-map check`, irreversible-path review advisories (`[!WARNING]`), and metric ratchets into a single step summary and sticky PR comment (`<!-- design-map-verify-card -->`). |
+| `.github/workflows/reusable-scope-canary.yml` | When a default-branch lane fails, inspects merged PRs in the red range against your path classifier and posts idempotent alerts (`<!-- design-map-scope-canary:<sha>:<lane> -->`) on missed PRs and an optional tracking issue. |
+| `.github/workflows/reusable-auto-revert.yml` | Enforces a 2-attempt repeat-failure gate: retries failed jobs once on attempt 1, and on confirmed repeat failure opens an `auto-revert/<short-sha>` revert PR (with `--auto --merge` when `GH_PAT` is provided) or an idempotent manual-repair issue. Never reverts a revert commit. |
+
+### Copy-Paste Caller Example
+
+Replace `@main` with an immutable 40-char commit SHA from `thisisjun786/design-map` in production repositories.
+
+```yaml
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-workflows:
+    uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@main
+
+  design-map:
+    uses: thisisjun786/design-map/.github/workflows/reusable-design-map.yml@main
+    with:
+      check_doc: true
+
+  verify-card:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: thisisjun786/design-map/.github/workflows/reusable-verify-card.yml@main
+    with:
+      design_map_check: true
+      check_doc: true
+      irreversible_prefixes: |
+        migrations/
+        contracts/
+        docs/decisions/
+      post_pr_comment: true
+```
+
 ## CLI Reference
 
 ```text

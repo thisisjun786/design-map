@@ -189,6 +189,16 @@ describe('design-map init', () => {
       assert.ok(existsSync(join(root, '.design-map/decisions.json')));
       assert.ok(existsSync(join(root, '.design-map/POLICY.md')));
       assert.ok(existsSync(join(root, '.github/workflows/design-map.yml')));
+      const workflowYaml = readFileSync(join(root, '.github/workflows/design-map.yml'), 'utf8');
+      assert.match(
+        workflowYaml,
+        /thisisjun786\/design-map\/\.github\/workflows\/reusable-design-map\.yml@main/,
+      );
+      assert.match(
+        workflowYaml,
+        /thisisjun786\/design-map\/\.github\/workflows\/reusable-lint-workflows\.yml@main/,
+      );
+      assert.match(workflowYaml, /commit SHA/i);
 
       // Scaffolded repo passes check immediately
       const checkRes = checkDesignMap(root);
