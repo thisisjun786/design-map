@@ -66,13 +66,9 @@ jobs:
             exit 0
           fi
 
-          REF="$REQUESTED_REF"
-          if [ -z "$REF" ] && [ -n "${GITHUB_WORKFLOW_REF:-}" ] && [[ "$GITHUB_WORKFLOW_REF" == *"@"* ]]; then
-            REF="${GITHUB_WORKFLOW_REF##*@}"
-          fi
-          if [ -z "$REF" ]; then
-            REF="main"
-          fi
+          # GITHUB_WORKFLOW_REF identifies the caller workflow (e.g. refs/pull/<n>/merge),
+          # never the called reusable workflow, so default to main unless pinned via design_map_ref.
+          REF="${REQUESTED_REF:-main}"
 
           KIT_DIR="${RUNNER_TEMP}/design-map-kit"
           rm -rf "$KIT_DIR"
