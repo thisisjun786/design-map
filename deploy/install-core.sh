@@ -40,6 +40,43 @@ docker compose \
   -f "${REPO_ROOT}/compose.yaml" \
   up -d --build
 
+# Install systemd user timer to keep mounted repos fast-forward synced
+if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+  USER_SYSTEMD_DIR="${HOME}/.config/systemd/user"
+  mkdir -p "${USER_SYSTEMD_DIR}"
+  chmod +x "${SCRIPT_DIR}/sync-repos.sh"
+
+  cat > "${USER_SYSTEMD_DIR}/design-map-sync.service" <<EOF
+[Unit]
+Description=Fast-forward sync design-map hub repositories
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=DESIGN_MAP_APP_DIR=${APP_DIR}
+Environment=REPOS_PATH=${REPOS_DIR}
+ExecStart=${SCRIPT_DIR}/sync-repos.sh
+EOF
+
+  cat > "${USER_SYSTEMD_DIR}/design-map-sync.timer" <<EOF
+[Unit]
+Description=Periodically sync design-map hub repositories
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+RandomizedDelaySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl --user daemon-reload
+  systemctl --user enable --now design-map-sync.timer
+fi
+
 cat <<EOF
 
 design-map hub is running on http://127.0.0.1:${PORT}
@@ -47,6 +84,7 @@ design-map hub is running on http://127.0.0.1:${PORT}
 Data directory:      ${DATA_DIR}
 Private dialogues:   ${DATA_DIR}/dialogues/<project-id>/  (local-only, never served publicly)
 Read-only repos:     ${REPOS_DIR}
+Auto-sync script:    ${SCRIPT_DIR}/sync-repos.sh (every 2m via systemd --user timer)
 
 Next steps on core:
   1. Expose privately over Tailscale Serve:
