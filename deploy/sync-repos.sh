@@ -38,19 +38,13 @@ for repo in "${REPOS_DIR}"/*; do
 
   before="$(git -C "${repo}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
-  if ! git -C "${repo}" fetch --quiet --prune origin; then
+  if ! git -C "${repo}" fetch --quiet origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
     echo "design-map-sync: fetch failed for ${name} (kept ${before})" >&2
     failures=$((failures + 1))
     continue
   fi
 
   upstream="origin/${branch}"
-  if ! git -C "${repo}" rev-parse --verify --quiet "${upstream}" >/dev/null; then
-    echo "design-map-sync: upstream ${upstream} missing for ${name} (kept ${before})" >&2
-    failures=$((failures + 1))
-    continue
-  fi
-
   if ! git -C "${repo}" merge --ff-only --quiet "${upstream}"; then
     echo "design-map-sync: non-fast-forward in ${name} (kept ${before})" >&2
     failures=$((failures + 1))
