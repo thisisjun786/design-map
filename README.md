@@ -74,9 +74,40 @@ design-map serve --data ./data --host 127.0.0.1 --port 8796
 ```text
 /data/
   projects.json            # v1 registry: [{ id, name, repo, dir, dialogue_dir }]
+  draft-token.sha256       # optional SHA-256 verifier for draft writes
+  drafts/<id>/draft.json   # one atomic snapshot per project
   dialogues/
     <project-id>/          # local-only private dialogue files (never served via HTTP)
 ```
+
+### Live drafts
+
+After each decision, edit the two local design files and run the first command. The second command discards an unfinished draft.
+
+```sh
+design-map draft push --hub https://hub.example.org --project example --dir /path/to/repo
+design-map draft clear --hub https://hub.example.org --project example
+```
+
+Active hub tabs follow `/api/events` and check every second if the stream is unavailable. The hub checks for changes to synced files once a second while tabs are connected. The two views share the current tab and filters. `정식 main 보기` shows the checkout, and `초안 보기` returns to the draft. The existing repository sync schedule still controls when new commits reach the hub.
+
+Writes are disabled until configured. Keep the hub private. Anyone with read access can view drafts. A single writer token covers all registered projects.
+
+1. On the publishing machine, generate a random token and its verifier once. Replace the host with the hub's host including any non-default port. Keep the token file private.
+
+   ```sh
+   umask 077
+   mkdir -p ~/.config/design-map/hubs
+   token=~/.config/design-map/hubs/hub.example.org.token
+   (set -C; openssl rand -hex 32 > "$token")
+   tr -d '\n' < "$token" | openssl dgst -sha256 -r | cut -d' ' -f1 > draft-token.sha256
+   ```
+
+2. Install only the verifier as `<data>/draft-token.sha256`, readable by the server process. Remove it to revoke writes. The CLI also accepts `DESIGN_MAP_DRAFT_TOKEN` from the process environment. Use HTTPS outside loopback. No token goes into the browser.
+
+`POST /api/projects/:id/draft` takes JSON `{map, decisions, baseCommit?, note?}` up to 2 MiB with Bearer authentication. The server checks project identity, the existing schema, paths and evidence against the checkout. Each valid push replaces the project's draft. The optional commit identifies the base and the note stays on disk. `DELETE` on the same route clears the draft. Both operations leave the repository untouched.
+
+`GET /api/projects/:id/bundle` and project counts default to the draft. Append `?view=main` for the checkout. Both bundles include `draft` metadata while a draft exists. When both JSON documents match the checkout on a hub read, the server removes the draft automatically. Unrelated commits keep the draft active. If the merge changes the final documents, inspect the main view and clear the draft explicitly.
 
 ### Docker Compose & `core` Install
 
@@ -162,6 +193,8 @@ design-map build   [--dir <path>] [--out <dir>] [--write-doc] [--doc <path>]
 design-map project add <repo-dir> [--data <dir>] [--id <id>] [--name <name>]
 design-map project list [--data <dir>]
 design-map project remove <id> [--data <dir>]
+design-map draft   push --hub <url> --project <id> [--dir <repo>] [--base-commit <sha>] [--note <text>]
+design-map draft   clear --hub <url> --project <id>
 design-map serve   [--data <dir>] [--host 127.0.0.1] [--port 8796]
 ```
 

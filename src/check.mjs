@@ -100,11 +100,14 @@ function isMemberCovered(member, normalizedLivePaths) {
   );
 }
 
-export function checkDesignMap(
-  repoDir = process.cwd(),
+export function checkDesignMap(repoDir = process.cwd(), options) {
+  return checkLoadedDesignMap(loadDesignMap(repoDir), options);
+}
+
+export function checkLoadedDesignMap(
+  loaded,
   { checkDoc = false, docPath = 'docs/DESIGN-MAP.md' } = {},
 ) {
-  const loaded = loadDesignMap(repoDir);
   const { root, map, decisions, evidence } = loaded;
   const errors = [];
 

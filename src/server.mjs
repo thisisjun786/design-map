@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { buildBundle } from './build.mjs';
+import { authorizeDraft, clearDraft, loadProject, saveDraft } from './drafts.mjs';
+import { createEvents } from './events.mjs';
 import { isValidProjectId, loadRegistry, resolveDataDir } from './projects.mjs';
-import { STATUSES, effectiveDialogue, loadDesignMap } from './schema.mjs';
+import { DesignMapError, STATUSES, effectiveDialogue } from './schema.mjs';
 
 const UI_TEMPLATE_PATH = fileURLToPath(new URL('./ui.html', import.meta.url));
 
@@ -32,9 +34,9 @@ function sendHtml(res, statusCode, html, method = 'GET') {
   res.end(method === 'HEAD' ? undefined : html);
 }
 
-function summarizeProject(project) {
+function summarizeProject(dataDir, project, viewMain) {
   try {
-    const loaded = loadDesignMap(project.dir);
+    const loaded = loadProject(dataDir, project, viewMain);
     const items = Array.isArray(loaded.map?.items) ? loaded.map.items : [];
     const decisions = Array.isArray(loaded.decisions?.entries) ? loaded.decisions.entries : [];
 
@@ -72,113 +74,108 @@ function summarizeProject(project) {
   }
 }
 
-export function createRequestHandler(dataDir) {
-  const resolvedDataDir = resolveDataDir(dataDir);
-  const uiHtml = readFileSync(UI_TEMPLATE_PATH, 'utf8');
+const MAX_DRAFT_BYTES = 2 * 1024 * 1024;
 
-  return function handleRequest(req, res) {
-    const method = req.method || 'GET';
-    if (method !== 'GET' && method !== 'HEAD') {
-      res.setHeader('allow', 'GET, HEAD');
-      sendJson(res, 405, { error: 'Method not allowed' }, method);
-      return;
+async function writeDraft(req, res, dataDir, project, events) {
+  const status = authorizeDraft(dataDir, req.headers.authorization);
+  if (status !== 200) {
+    return sendJson(res, status, { error: status === 403 ? 'Draft writes disabled' : 'Draft token required' });
+  }
+  let draft = null;
+  if (req.method === 'DELETE') {
+    clearDraft(dataDir, project);
+  } else {
+    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return sendJson(res, 415, { error: 'Expected application/json' });
     }
-
-    let pathname;
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of req) {
+      length += chunk.length;
+      if (length > MAX_DRAFT_BYTES) return sendJson(res, 413, { error: 'Draft exceeds 2 MiB' });
+      chunks.push(chunk);
+    }
     try {
-      const url = new URL(req.url || '/', 'http://127.0.0.1');
-      pathname = url.pathname;
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      draft = saveDraft(dataDir, project, body);
+    } catch (err) {
+      if (err instanceof SyntaxError || err instanceof TypeError) {
+        return sendJson(res, 400, { error: 'Invalid draft JSON or field type' });
+      }
+      if (err instanceof DesignMapError) return sendJson(res, 400, { error: err.message });
+      throw err;
+    }
+  }
+  events.publish();
+  sendJson(res, 200, { ok: true, draft });
+}
+
+export function createRequestHandler(dataDir) {
+  const root = resolveDataDir(dataDir);
+  const uiHtml = readFileSync(UI_TEMPLATE_PATH, 'utf8');
+  const events = createEvents(root);
+
+  return async function handleRequest(req, res) {
+    const method = req.method || 'GET';
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://127.0.0.1');
     } catch {
-      sendJson(res, 400, { error: 'Invalid request URL' }, method);
-      return;
+      return sendJson(res, 400, { error: 'Invalid request URL' }, method);
+    }
+    const { pathname } = url;
+    const route = pathname.match(/^\/api\/projects\/(.+)\/(bundle|draft)$/);
+    const write = route?.[2] === 'draft';
+    const allowed = write ? ['POST', 'DELETE'] : ['GET', 'HEAD'];
+    if (!allowed.includes(method)) {
+      res.setHeader('allow', allowed.join(', '));
+      return sendJson(res, 405, { error: 'Method not allowed' }, method);
     }
 
-    if (pathname === '/' || pathname === '/index.html') {
-      sendHtml(res, 200, uiHtml, method);
-      return;
-    }
-
-    if (pathname === '/api/health') {
-      try {
-        const registry = loadRegistry(resolvedDataDir);
-        sendJson(res, 200, { ok: true, projects: registry.projects.length }, method);
-      } catch (err) {
-        sendJson(
-          res,
-          500,
-          { ok: false, error: err instanceof Error ? err.message : String(err) },
-          method,
-        );
+    try {
+      if (pathname === '/' || pathname === '/index.html') {
+        return sendHtml(res, 200, uiHtml, method);
       }
-      return;
-    }
-
-    if (pathname === '/api/projects') {
-      try {
-        const registry = loadRegistry(resolvedDataDir);
-        const projects = registry.projects.map(summarizeProject);
-        sendJson(res, 200, { projects }, method);
-      } catch (err) {
-        sendJson(
-          res,
-          500,
-          { error: err instanceof Error ? err.message : String(err) },
-          method,
-        );
+      if (pathname === '/api/events') {
+        res.writeHead(200, {
+          ...BASE_HEADERS,
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          'x-accel-buffering': 'no',
+        });
+        if (method === 'HEAD') return res.end();
+        return events.subscribe(res);
       }
-      return;
-    }
+      if (pathname === '/api/health') {
+        const { projects } = loadRegistry(root);
+        return sendJson(res, 200, { ok: true, projects: projects.length }, method);
+      }
+      const viewMain = url.searchParams.get('view') === 'main';
+      if (pathname === '/api/projects') {
+        const projects = loadRegistry(root).projects.map(p => summarizeProject(root, p, viewMain));
+        return sendJson(res, 200, { projects }, method);
+      }
+      if (!route) return sendJson(res, 404, { error: 'Not found' }, method);
 
-    const bundleMatch = pathname.match(/^\/api\/projects\/(.+)\/bundle$/);
-    if (bundleMatch) {
-      let projectId;
+      let id;
       try {
-        projectId = decodeURIComponent(bundleMatch[1]);
+        id = decodeURIComponent(route[1]);
       } catch {
-        sendJson(res, 400, { error: 'Invalid project id' }, method);
-        return;
+        return sendJson(res, 400, { error: 'Invalid project id' }, method);
       }
+      if (!isValidProjectId(id)) return sendJson(res, 400, { error: 'Invalid project id' }, method);
+      const project = loadRegistry(root).projects.find(p => p.id === id);
+      if (!project) return sendJson(res, 404, { error: `Project not found: "${id}"` }, method);
+      if (write) return await writeDraft(req, res, root, project, events);
 
-      if (!isValidProjectId(projectId)) {
-        sendJson(res, 400, { error: `Invalid project id "${projectId}"` }, method);
-        return;
-      }
-
-      let registry;
-      try {
-        registry = loadRegistry(resolvedDataDir);
-      } catch (err) {
-        sendJson(
-          res,
-          500,
-          { error: err instanceof Error ? err.message : String(err) },
-          method,
-        );
-        return;
-      }
-
-      const project = registry.projects.find((p) => p.id === projectId);
-      if (!project) {
-        sendJson(res, 404, { error: `Project not found: "${projectId}"` }, method);
-        return;
-      }
-
-      try {
-        const loaded = loadDesignMap(project.dir);
-        const bundle = buildBundle(loaded);
-        sendJson(res, 200, bundle, method);
-      } catch (err) {
-        sendJson(
-          res,
-          500,
-          { error: err instanceof Error ? err.message : String(err) },
-          method,
-        );
-      }
-      return;
+      const loaded = loadProject(root, project, viewMain);
+      const bundle = buildBundle(loaded);
+      if (loaded.draft) bundle.draft = loaded.draft;
+      return sendJson(res, 200, bundle, method);
+    } catch (err) {
+      const error = write ? 'Could not update draft' : err.message;
+      sendJson(res, 500, { ok: false, error }, method);
     }
-
-    sendJson(res, 404, { error: 'Not found' }, method);
   };
 }
 

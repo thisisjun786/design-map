@@ -7,6 +7,7 @@ import { listSummary, renderBrief } from '../src/brief.mjs';
 import { buildSite } from '../src/build.mjs';
 import { openIssue } from '../src/issue.mjs';
 import { addProject, listProjects, removeProject } from '../src/projects.mjs';
+import { updateDraft } from '../src/draft-client.mjs';
 import { startServer } from '../src/server.mjs';
 
 const PKG_PATH = fileURLToPath(new URL('../package.json', import.meta.url));
@@ -38,6 +39,10 @@ Commands:
            remove <id> [--data <dir>]
            Manage projects registered in the multi-project hub (<data>/projects.json).
 
+  draft    push --hub <url> --project <id> [--dir <repo>] [--base-commit <sha>] [--note <text>]
+           clear --hub <url> --project <id>
+           Push local .design-map/map.json + decisions.json to a hub draft, or clear the draft.
+
   serve    [--data <dir>] [--host 127.0.0.1] [--port 8796]
            Run the zero-dependency multi-project web hub and JSON API server.
 
@@ -60,6 +65,10 @@ function parseArgs(argv) {
     'id',
     'host',
     'port',
+    'hub',
+    'project',
+    'base-commit',
+    'note',
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -227,6 +236,15 @@ async function main() {
         default:
           throw new Error('Usage: design-map project <add|list|remove> ...');
       }
+    }
+    case 'draft': {
+      const draft = await updateDraft(positional[1], {
+        hub: flags.hub, project: flags.project, dir,
+        baseCommit: flags['base-commit'], note: flags.note,
+      });
+      const status = positional[1] === 'clear' ? 'Cleared draft' : draft ? 'Pushed draft' : 'Already on main';
+      console.log(`${status} for "${flags.project}"`);
+      return;
     }
     case 'serve': {
       const host = flags.host ?? process.env.HOST ?? '127.0.0.1';
