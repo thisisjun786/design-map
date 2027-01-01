@@ -1,5 +1,7 @@
 # design-map
 
+> **Archived — Merged into [`thisisjun786/t3-daedalus`](https://github.com/thisisjun786/t3-daedalus) (Daedalus for T3).** Active development, reusable workflows, and the `daedalus` / `design-map` CLI now live in [`thisisjun786/t3-daedalus`](https://github.com/thisisjun786/t3-daedalus). This repository is preserved read-only for historical reference.
+
 Zero-dependency Node.js (`>=22`, ESM) toolkit that turns `.design-map/` inside any repository into:
 
 1. **Normalized Design Map & Drift Checker (`check`)** — enforces strict length caps, grounding rules, `verified` commit proof gates, live repository path checks, Cargo workspace coverage, and generated doc sync.
